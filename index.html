@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Health Track</title>
+  <meta name="description" content="Health Track: record your annual health check results and follow them with colour codes and graphs. Works offline. By Ndu Apps.">
+  <meta name="theme-color" content="#0f766e">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Health Track">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Health Track by Ndu Apps. Phase 1. All data stays on this device (IndexedDB). -->
+  <header class="topbar">
+    <button class="icon-btn" id="backBtn" aria-label="Back" hidden>&#8592;</button>
+    <h1 id="pageTitle">Health Track</h1>
+    <span class="ver" id="verTag"></span>
+  </header>
+
+  <div id="updateBar" class="update-bar" hidden>
+    A new version is ready. <button id="updateBtn">Update now</button>
+  </div>
+
+  <main id="view" aria-live="polite"></main>
+
+  <nav class="bottomnav" id="bottomNav">
+    <button data-go="home" class="active"><span class="ni">&#127968;</span><span>Home</span></button>
+    <button data-go="add"><span class="ni">&#10133;</span><span>Add results</span></button>
+    <button data-go="history"><span class="ni">&#128197;</span><span>History</span></button>
+    <button data-go="settings"><span class="ni">&#9881;</span><span>Settings</span></button>
+  </nav>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true">
+      <div id="modalBody"></div>
+      <div class="modal-actions" id="modalActions"></div>
+    </div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="chart.umd.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
