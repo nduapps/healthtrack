@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Health Track by Ndu Apps. Phase 1. All data stays on this device (IndexedDB). -->
+  <!-- Health Track by Ndu Apps. Phase 2. All data stays on this device (IndexedDB). -->
   <header class="topbar">
     <button class="icon-btn" id="backBtn" aria-label="Back" hidden>&#8592;</button>
     <h1 id="pageTitle">Health Track</h1>
@@ -29,7 +29,8 @@
 
   <nav class="bottomnav" id="bottomNav">
     <button data-go="home" class="active"><span class="ni">&#127968;</span><span>Home</span></button>
-    <button data-go="add"><span class="ni">&#10133;</span><span>Add results</span></button>
+    <button data-go="add"><span class="ni">&#10133;</span><span>Add</span></button>
+    <button data-go="reminders"><span class="ni">&#9200;<b id="remBadge" class="badge" hidden>0</b></span><span>Reminders</span></button>
     <button data-go="history"><span class="ni">&#128197;</span><span>History</span></button>
     <button data-go="settings"><span class="ni">&#9881;</span><span>Settings</span></button>
   </nav>

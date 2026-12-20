@@ -5,7 +5,7 @@
    ========================================================= */
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '2.0.0';
 const DISCLAIMER = 'Health Track helps you record and follow your results. It does not diagnose. Discuss your results with a doctor.';
 
 /* ---------------------------------------------------------
@@ -145,10 +145,10 @@ function rangeBands(lo, hi, mode, margin) {
 function highRisk(ctx) { return !!(ctx.cond && (ctx.cond.diabetes || ctx.cond.heart)); }
 function psaLimit(age) {
   if (age == null) return 4.0;
-  if (age < 50) return 2.5;
-  if (age < 60) return 3.5;
-  if (age < 70) return 4.5;
-  return 6.5;
+  if (age < 50) return lim('psa', 'u50');
+  if (age < 60) return lim('psa', 'u60');
+  if (age < 70) return lim('psa', 'u70');
+  return lim('psa', 'o70');
 }
 
 /* ---------------------------------------------------------
@@ -171,107 +171,146 @@ const resultStatus = v => v === 'Normal' ? 'g' : v === 'Abnormal' ? 'r' : v === 
 const vaStatus = v => { const i = VA_OPTS.indexOf(v); if (i < 0) return null; return i <= 1 ? 'g' : i <= 3 ? 'a' : 'r'; };
 
 /* ---------------------------------------------------------
-   6. Parameter definitions
-   kind: num | sel | multi | text | derived
+   6. Limits (defaults; editable in Settings > Limits)
+   type up: green below a, amber a to r, red from r
+   type down: green from a, amber r to a, red below r
+   --------------------------------------------------------- */
+const LIMIT_DEFS = [
+  { key: 'bp_sys', label: 'Systolic BP', unit: 'mmHg', type: 'up', fields: [['a', 'Borderline from', 130], ['r', 'Abnormal from', 140]] },
+  { key: 'bp_dia', label: 'Diastolic BP', unit: 'mmHg', type: 'up', fields: [['a', 'Borderline from', 85], ['r', 'Abnormal from', 90]] },
+  { key: 'fpg', label: 'Fasting plasma glucose', unit: 'mmol/L', type: 'up', fields: [['a', 'Borderline from', 5.6], ['r', 'Abnormal from', 7.0]] },
+  { key: 'rpg', label: 'Random plasma glucose', unit: 'mmol/L', type: 'up', fields: [['a', 'Borderline from', 7.8], ['r', 'Abnormal from', 11.1]] },
+  { key: 'hba1c', label: 'HbA1c', unit: 'mmol/mol', type: 'up', fields: [['a', 'Borderline from', 39], ['r', 'Abnormal from', 48]] },
+  { key: 'tc', label: 'Total cholesterol', unit: 'mmol/L', type: 'up', fields: [['a', 'Borderline from', 5.2], ['r', 'Abnormal from', 6.2]] },
+  { key: 'ldl', label: 'LDL cholesterol (usual target)', unit: 'mmol/L', type: 'up', fields: [['a', 'Borderline from', 3.0], ['r', 'Abnormal above', 4.0]] },
+  { key: 'ldl_hr', label: 'LDL cholesterol (diabetes or heart disease)', unit: 'mmol/L', type: 'up', fields: [['a', 'Borderline from', 1.8], ['r', 'Abnormal above', 2.5]] },
+  { key: 'hdl', label: 'HDL cholesterol, lower limit', unit: 'mmol/L', type: 'hdl', fields: [['m', 'Men', 1.0], ['f', 'Women', 1.2]] },
+  { key: 'tg', label: 'Triglycerides', unit: 'mmol/L', type: 'up', fields: [['a', 'Borderline from', 1.7], ['r', 'Abnormal from', 2.3]] },
+  { key: 'nonhdl', label: 'Non-HDL cholesterol (usual target)', unit: 'mmol/L', type: 'up', fields: [['a', 'Borderline from', 4.0], ['r', 'Abnormal from', 5.0]] },
+  { key: 'nonhdl_hr', label: 'Non-HDL cholesterol (diabetes or heart disease)', unit: 'mmol/L', type: 'up', fields: [['a', 'Borderline from', 2.6], ['r', 'Abnormal from', 3.4]] },
+  { key: 'egfr', label: 'eGFR', unit: 'mL/min/1.73m²', type: 'down', fields: [['a', 'Borderline below', 60], ['r', 'Abnormal below', 45]] },
+  { key: 'acr', label: 'Urine ACR', unit: 'mg/mmol', type: 'up', fields: [['a', 'Borderline from', 3], ['r', 'Abnormal above', 30]] },
+  { key: 'bmi', label: 'BMI', unit: 'kg/m²', type: 'bmi', fields: [['lo', 'Underweight below', 18.5], ['a', 'Overweight from', 25], ['r', 'Obesity from', 30]] },
+  { key: 'whtr', label: 'Waist-to-height ratio', unit: '', type: 'up', fields: [['a', 'Borderline from', 0.5], ['r', 'Abnormal from', 0.6]] },
+  { key: 'iop', label: 'Eye pressure', unit: 'mmHg', type: 'range', fields: [['lo', 'Low below', 10], ['hi', 'Abnormal above', 21]] },
+  { key: 'psa', label: 'PSA upper limit by age', unit: 'µg/L', type: 'psa', fields: [['u50', 'Under 50', 2.5], ['u60', '50 to 59', 3.5], ['u70', '60 to 69', 4.5], ['o70', '70 and over', 6.5]] },
+  { key: 'creat_m', label: 'Creatinine, men (default range)', unit: 'µmol/L', type: 'range', fields: [['lo', 'Lower', 62], ['hi', 'Upper', 106]] },
+  { key: 'creat_f', label: 'Creatinine, women (default range)', unit: 'µmol/L', type: 'range', fields: [['lo', 'Lower', 44], ['hi', 'Upper', 80]] },
+  { key: 'urea', label: 'Urea (default range)', unit: 'mmol/L', type: 'range', fields: [['lo', 'Lower', 2.5], ['hi', 'Upper', 7.8]] },
+  { key: 'na', label: 'Sodium (default range)', unit: 'mmol/L', type: 'range', fields: [['lo', 'Lower', 135], ['hi', 'Upper', 145]] },
+  { key: 'k', label: 'Potassium (default range)', unit: 'mmol/L', type: 'range', fields: [['lo', 'Lower', 3.5], ['hi', 'Upper', 5.1]] },
+  { key: 'cl', label: 'Chloride (default range)', unit: 'mmol/L', type: 'range', fields: [['lo', 'Lower', 98], ['hi', 'Upper', 107]] },
+  { key: 'alt', label: 'ALT (default range)', unit: 'U/L', type: 'range', fields: [['lo', 'Lower', 0], ['hi', 'Upper', 40]] },
+  { key: 'ast', label: 'AST (default range)', unit: 'U/L', type: 'range', fields: [['lo', 'Lower', 0], ['hi', 'Upper', 40]] },
+  { key: 'alp', label: 'ALP (default range)', unit: 'U/L', type: 'range', fields: [['lo', 'Lower', 30], ['hi', 'Upper', 130]] },
+  { key: 'ggt', label: 'GGT (default range)', unit: 'U/L', type: 'range', fields: [['lo', 'Lower', 0], ['hi', 'Upper', 60]] },
+  { key: 'tbil', label: 'Total bilirubin (default range)', unit: 'µmol/L', type: 'range', fields: [['lo', 'Lower', 3], ['hi', 'Upper', 21]] },
+  { key: 'alb', label: 'Albumin (default range)', unit: 'g/L', type: 'range', fields: [['lo', 'Lower', 35], ['hi', 'Upper', 50]] },
+  { key: 'tp', label: 'Total protein (default range)', unit: 'g/L', type: 'range', fields: [['lo', 'Lower', 60], ['hi', 'Upper', 80]] }
+];
+const DEFAULT_LIMITS = {};
+LIMIT_DEFS.forEach(d => { DEFAULT_LIMITS[d.key] = {}; d.fields.forEach(([f, , v]) => { DEFAULT_LIMITS[d.key][f] = v; }); });
+let limitOverrides = {}; // { key: { field: value } } saved in meta 'limits'
+function lim(key, f) {
+  const o = limitOverrides[key];
+  if (o && o[f] != null && isFinite(o[f])) return o[f];
+  return DEFAULT_LIMITS[key][f];
+}
+function rng(key) { return [lim(key, 'lo'), lim(key, 'hi')]; }
+function upBands(key, incl) {
+  const a = lim(key, 'a'), r = lim(key, 'r'), e = incl ? EPS : 0;
+  return cuts([[null, a, 'g'], [a, r + e, 'a'], [r + e, null, 'r']]);
+}
+// Check that a set of limits makes sense; returns an error message or ''
+function checkLimit(def, vals) {
+  for (const [f, label] of def.fields) { if (vals[f] == null || !isFinite(vals[f])) return `${def.label}: enter a number for "${label}".`; }
+  if (def.type === 'up' && !(vals.a < vals.r)) return `${def.label}: the borderline limit must be lower than the abnormal limit.`;
+  if (def.type === 'down' && !(vals.a > vals.r)) return `${def.label}: "Borderline below" must be higher than "Abnormal below".`;
+  if (def.type === 'bmi' && !(vals.lo < vals.a && vals.a < vals.r)) return 'BMI: limits must go up in order (underweight, overweight, obesity).';
+  if (def.type === 'range' && !(vals.lo < vals.hi)) return `${def.label}: the lower limit must be below the upper limit.`;
+  return '';
+}
+
+/* ---------------------------------------------------------
+   7. Parameter definitions
+   kind: num | sel | multi | text | derived | bp
    --------------------------------------------------------- */
 const P = {};
 function def(key, o) { P[key] = Object.assign({ key, dp: 1, kind: 'num' }, o); }
 
 // 1. Blood pressure (stored as the average of the readings)
-def('bp_sys', { label: 'Systolic BP', unit: 'mmHg', dp: 0, min: 60, max: 260, kind: 'bp',
-  bands: () => cuts([[null, 130, 'g'], [130, 140, 'a'], [140, null, 'r']]) });
-def('bp_dia', { label: 'Diastolic BP', unit: 'mmHg', dp: 0, min: 30, max: 160, kind: 'bp',
-  bands: () => cuts([[null, 85, 'g'], [85, 90, 'a'], [90, null, 'r']]) });
+def('bp_sys', { label: 'Systolic BP', unit: 'mmHg', dp: 0, min: 60, max: 260, kind: 'bp', bands: () => upBands('bp_sys') });
+def('bp_dia', { label: 'Diastolic BP', unit: 'mmHg', dp: 0, min: 30, max: 160, kind: 'bp', bands: () => upBands('bp_dia') });
 
 // 2. Glucose
-def('fpg', { label: 'Fasting plasma glucose', unit: 'mmol/L', min: 1, max: 40,
-  bands: () => cuts([[null, 5.6, 'g'], [5.6, 7.0, 'a'], [7.0, null, 'r']]) });
-def('rpg', { label: 'Random plasma glucose', unit: 'mmol/L', min: 1, max: 50,
-  bands: () => cuts([[null, 7.8, 'g'], [7.8, 11.1, 'a'], [11.1, null, 'r']]) });
+def('fpg', { label: 'Fasting plasma glucose', unit: 'mmol/L', min: 1, max: 40, bands: () => upBands('fpg') });
+def('rpg', { label: 'Random plasma glucose', unit: 'mmol/L', min: 1, max: 50, bands: () => upBands('rpg') });
 def('hba1c', { label: 'HbA1c', unit: 'mmol/mol', dp: 0, min: 15, max: 200,
   hint: 'If your report gives %, the app shows both. Enter the mmol/mol value.',
-  bands: () => cuts([[null, 39, 'g'], [39, 48, 'a'], [48, null, 'r']]),
-  extra: v => `${round(v / 10.929 + 2.15, 1)}%` });
+  bands: () => upBands('hba1c'), extra: v => `${round(v / 10.929 + 2.15, 1)}%` });
 
 // 3. Lipids
-def('tc', { label: 'Total cholesterol', unit: 'mmol/L', dp: 2, min: 1, max: 20,
-  bands: () => cuts([[null, 5.2, 'g'], [5.2, 6.2, 'a'], [6.2, null, 'r']]) });
+def('tc', { label: 'Total cholesterol', unit: 'mmol/L', dp: 2, min: 1, max: 20, bands: () => upBands('tc') });
 def('ldl', { label: 'LDL cholesterol', unit: 'mmol/L', dp: 2, min: 0.1, max: 15,
-  bands: ctx => highRisk(ctx)
-    ? cuts([[null, 1.8, 'g'], [1.8, 2.5 + EPS, 'a'], [2.5 + EPS, null, 'r']])
-    : cuts([[null, 3.0, 'g'], [3.0, 4.0 + EPS, 'a'], [4.0 + EPS, null, 'r']]),
+  bands: ctx => highRisk(ctx) ? upBands('ldl_hr', true) : upBands('ldl', true),
   note: ctx => highRisk(ctx) ? 'Tighter target used because diabetes or heart disease is ticked in your profile.' : '' });
 def('hdl', { label: 'HDL cholesterol', unit: 'mmol/L', dp: 2, min: 0.1, max: 5,
-  bands: ctx => { const c = ctx.sex === 'F' ? 1.2 : 1.0; return cuts([[null, c, 'r'], [c, null, 'g']]); } });
-def('tg', { label: 'Triglycerides', unit: 'mmol/L', dp: 2, min: 0.1, max: 50,
-  bands: () => cuts([[null, 1.7, 'g'], [1.7, 2.3, 'a'], [2.3, null, 'r']]) });
+  bands: ctx => { const c = ctx.sex === 'F' ? lim('hdl', 'f') : lim('hdl', 'm'); return cuts([[null, c, 'r'], [c, null, 'g']]); } });
+def('tg', { label: 'Triglycerides', unit: 'mmol/L', dp: 2, min: 0.1, max: 50, bands: () => upBands('tg') });
 def('nonhdl', { label: 'Non-HDL cholesterol', unit: 'mmol/L', dp: 2, kind: 'derived', calcNote: 'Worked out: total cholesterol minus HDL',
-  bands: ctx => highRisk(ctx)
-    ? cuts([[null, 2.6, 'g'], [2.6, 3.4, 'a'], [3.4, null, 'r']])
-    : cuts([[null, 4.0, 'g'], [4.0, 5.0, 'a'], [5.0, null, 'r']]) });
+  bands: ctx => highRisk(ctx) ? upBands('nonhdl_hr') : upBands('nonhdl') });
 
 // 4. Kidney
 def('creat', { label: 'Creatinine', unit: 'µmol/L', dp: 0, min: 20, max: 2000, lab: true,
-  defRange: ctx => ctx.sex === 'F' ? [44, 80] : [62, 106],
+  defRange: ctx => ctx.sex === 'F' ? rng('creat_f') : rng('creat_m'),
   bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'generic', 0.1) });
 def('egfr', { label: 'eGFR', unit: 'mL/min/1.73m²', dp: 0, kind: 'derived', calcNote: 'Worked out from creatinine, age and sex (CKD-EPI 2021)',
-  bands: () => cuts([[null, 45, 'r'], [45, 60, 'a'], [60, null, 'g']]),
+  bands: () => { const a = lim('egfr', 'a'), r = lim('egfr', 'r'); return cuts([[null, r, 'r'], [r, a, 'a'], [a, null, 'g']]); },
   extra: v => egfrStage(v) });
-def('urea', { label: 'Urea', unit: 'mmol/L', min: 0.5, max: 80, lab: true,
-  defRange: () => [2.5, 7.8], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'generic', 0.25) });
-def('na', { label: 'Sodium', unit: 'mmol/L', dp: 0, min: 100, max: 180, lab: true,
-  defRange: () => [135, 145], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'generic', 0.05) });
-def('k', { label: 'Potassium', unit: 'mmol/L', min: 1.5, max: 9, lab: true,
-  defRange: () => [3.5, 5.1], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'generic', 0.1) });
-def('cl', { label: 'Chloride', unit: 'mmol/L', dp: 0, min: 70, max: 140, lab: true,
-  defRange: () => [98, 107], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'generic', 0.05) });
-def('acr', { label: 'Urine ACR', unit: 'mg/mmol', min: 0, max: 500,
-  hint: 'Albumin-to-creatinine ratio',
-  bands: () => cuts([[null, 3, 'g'], [3, 30 + EPS, 'a'], [30 + EPS, null, 'r']]),
-  extra: v => v < 3 ? 'A1' : v <= 30 ? 'A2' : 'A3' });
+def('urea', { label: 'Urea', unit: 'mmol/L', min: 0.5, max: 80, lab: true, defRange: () => rng('urea'), bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'generic', 0.25) });
+def('na', { label: 'Sodium', unit: 'mmol/L', dp: 0, min: 100, max: 180, lab: true, defRange: () => rng('na'), bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'generic', 0.05) });
+def('k', { label: 'Potassium', unit: 'mmol/L', min: 1.5, max: 9, lab: true, defRange: () => rng('k'), bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'generic', 0.1) });
+def('cl', { label: 'Chloride', unit: 'mmol/L', dp: 0, min: 70, max: 140, lab: true, defRange: () => rng('cl'), bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'generic', 0.05) });
+def('acr', { label: 'Urine ACR', unit: 'mg/mmol', min: 0, max: 500, hint: 'Albumin-to-creatinine ratio',
+  bands: () => upBands('acr', true), extra: v => v < 3 ? 'A1' : v <= 30 ? 'A2' : 'A3' });
 def('kdigo', { label: 'KDIGO kidney risk', kind: 'derived', calcNote: 'From eGFR and urine ACR' });
-def('u_pro', { label: 'Urine protein', kind: 'sel', options: URINE_OPTS, status: urineStatus, group: 'dip' });
-def('u_glu', { label: 'Urine glucose', kind: 'sel', options: URINE_OPTS, status: urineStatus, group: 'dip' });
-def('u_bld', { label: 'Urine blood', kind: 'sel', options: URINE_OPTS, status: urineStatus, group: 'dip' });
-def('u_leu', { label: 'Urine leucocytes', kind: 'sel', options: URINE_OPTS, status: urineStatus, group: 'dip' });
-def('u_nit', { label: 'Urine nitrites', kind: 'sel', options: NIT_OPTS, status: urineStatus, group: 'dip' });
-def('u_ket', { label: 'Urine ketones', kind: 'sel', options: URINE_OPTS, status: urineStatus, group: 'dip' });
-def('u_sg', { label: 'Specific gravity', kind: 'sel', options: SG_OPTS, status: () => 'i', group: 'dip' });
-def('u_ph', { label: 'Urine pH', kind: 'sel', options: PH_OPTS, status: () => 'i', group: 'dip' });
+def('u_pro', { label: 'Urine protein', kind: 'sel', options: URINE_OPTS, status: urineStatus });
+def('u_glu', { label: 'Urine glucose', kind: 'sel', options: URINE_OPTS, status: urineStatus });
+def('u_bld', { label: 'Urine blood', kind: 'sel', options: URINE_OPTS, status: urineStatus });
+def('u_leu', { label: 'Urine leucocytes', kind: 'sel', options: URINE_OPTS, status: urineStatus });
+def('u_nit', { label: 'Urine nitrites', kind: 'sel', options: NIT_OPTS, status: urineStatus });
+def('u_ket', { label: 'Urine ketones', kind: 'sel', options: URINE_OPTS, status: urineStatus });
+def('u_sg', { label: 'Specific gravity', kind: 'sel', options: SG_OPTS, status: () => 'i' });
+def('u_ph', { label: 'Urine pH', kind: 'sel', options: PH_OPTS, status: () => 'i' });
 
 // 5. Body measurements
 def('weight', { label: 'Weight', unit: 'kg', min: 2, max: 300, status: () => 'i' });
 def('height', { label: 'Height', unit: 'cm', dp: 0, min: 50, max: 250, status: () => 'i', hint: 'Filled in from your profile. Change it if needed.' });
 def('waist', { label: 'Waist circumference', unit: 'cm', dp: 0, min: 30, max: 250, status: () => 'i', hint: 'Measured midway between the lowest rib and the top of the hip bone' });
 def('bmi', { label: 'BMI', unit: 'kg/m²', kind: 'derived', calcNote: 'Worked out from weight and height',
-  bands: () => cuts([[null, 18.5, 'a'], [18.5, 25, 'g'], [25, 30, 'a'], [30, null, 'r']]),
-  extra: v => v < 18.5 ? 'Underweight' : v < 25 ? 'Healthy weight' : v < 30 ? 'Overweight' : 'Obesity' });
-def('whtr', { label: 'Waist-to-height ratio', unit: '', dp: 2, kind: 'derived', calcNote: 'Worked out from waist and height',
-  bands: () => cuts([[null, 0.5, 'g'], [0.5, 0.6, 'a'], [0.6, null, 'r']]) });
+  bands: () => { const lo = lim('bmi', 'lo'), a = lim('bmi', 'a'), r = lim('bmi', 'r'); return cuts([[null, lo, 'a'], [lo, a, 'g'], [a, r, 'a'], [r, null, 'r']]); },
+  extra: v => v < lim('bmi', 'lo') ? 'Underweight' : v < lim('bmi', 'a') ? 'Healthy weight' : v < lim('bmi', 'r') ? 'Overweight' : 'Obesity' });
+def('whtr', { label: 'Waist-to-height ratio', unit: '', dp: 2, kind: 'derived', calcNote: 'Worked out from waist and height', bands: () => upBands('whtr') });
 
 // 6. Liver
-def('alt', { label: 'ALT', unit: 'U/L', dp: 0, min: 0, max: 5000, lab: true, defRange: () => [0, 40], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'liver') });
-def('ast', { label: 'AST', unit: 'U/L', dp: 0, min: 0, max: 5000, lab: true, defRange: () => [0, 40], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'liver') });
-def('alp', { label: 'ALP', unit: 'U/L', dp: 0, min: 0, max: 5000, lab: true, defRange: () => [30, 130], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'liver') });
-def('ggt', { label: 'GGT', unit: 'U/L', dp: 0, min: 0, max: 5000, lab: true, defRange: () => [0, 60], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'liver') });
-def('tbil', { label: 'Total bilirubin', unit: 'µmol/L', dp: 0, min: 0, max: 800, lab: true, defRange: () => [3, 21], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'liver') });
-def('alb', { label: 'Albumin', unit: 'g/L', dp: 0, min: 5, max: 70, lab: true, defRange: () => [35, 50], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'protein') });
-def('tp', { label: 'Total protein', unit: 'g/L', dp: 0, min: 20, max: 120, lab: true, defRange: () => [60, 80], bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'protein') });
+['alt', 'ast', 'alp', 'ggt'].forEach(k => def(k, { label: k.toUpperCase(), unit: 'U/L', dp: 0, min: 0, max: 5000, lab: true, defRange: () => rng(k), bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'liver') }));
+def('tbil', { label: 'Total bilirubin', unit: 'µmol/L', dp: 0, min: 0, max: 800, lab: true, defRange: () => rng('tbil'), bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'liver') });
+def('alb', { label: 'Albumin', unit: 'g/L', dp: 0, min: 5, max: 70, lab: true, defRange: () => rng('alb'), bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'protein') });
+def('tp', { label: 'Total protein', unit: 'g/L', dp: 0, min: 20, max: 120, lab: true, defRange: () => rng('tp'), bands: ctx => rangeBands(ctx.range[0], ctx.range[1], 'protein') });
 
 // 7. Eye
+const iopBands = () => { const lo = lim('iop', 'lo'), hi = lim('iop', 'hi'); return cuts([[null, lo, 'a'], [lo, hi + EPS, 'g'], [hi + EPS, null, 'r']]); };
 def('va_r', { label: 'Visual acuity, right eye', kind: 'sel', options: VA_OPTS, status: vaStatus });
 def('va_l', { label: 'Visual acuity, left eye', kind: 'sel', options: VA_OPTS, status: vaStatus });
-def('iop_r', { label: 'Eye pressure, right', unit: 'mmHg', dp: 0, min: 2, max: 70,
-  bands: () => cuts([[null, 10, 'a'], [10, 21 + EPS, 'g'], [21 + EPS, null, 'r']]) });
-def('iop_l', { label: 'Eye pressure, left', unit: 'mmHg', dp: 0, min: 2, max: 70,
-  bands: () => cuts([[null, 10, 'a'], [10, 21 + EPS, 'g'], [21 + EPS, null, 'r']]) });
+def('iop_r', { label: 'Eye pressure, right', unit: 'mmHg', dp: 0, min: 2, max: 70, bands: iopBands });
+def('iop_l', { label: 'Eye pressure, left', unit: 'mmHg', dp: 0, min: 2, max: 70, bands: iopBands });
 def('eye_res', { label: 'Overall eye result', kind: 'sel', options: RESULT_OPTS, status: resultStatus });
 def('eye_find', { label: 'Eye findings (fundus, other)', kind: 'text' });
 
 // 8. Cancer screening
 def('cerv', { label: 'Cervical screening', kind: 'sel', options: SCREEN_RES, status: resultStatus,
   typeKey: 'cerv_type', types: CERV_TYPES, applies: ctx => ctx.sex !== 'M' && (ctx.age == null || (ctx.age >= 25 && ctx.age <= 65)),
-  hint: 'Women 25 to 65. Usually every 3 years after a normal Pap smear, or every 5 years after a negative HPV test.' });
+  hint: 'Women 25 to 65. Usually every 3 years after a normal Pap smear or VIA, or every 5 years after a negative HPV test.' });
 def('cbe', { label: 'Clinical breast examination', kind: 'sel', options: SCREEN_RES, status: resultStatus,
   applies: ctx => ctx.sex !== 'M' && (ctx.age == null || ctx.age >= 25), hint: 'Women, yearly from 25.' });
 def('mammo', { label: 'Breast imaging', kind: 'sel', options: SCREEN_RES, status: resultStatus,
@@ -281,13 +320,43 @@ def('psa', { label: 'PSA', unit: 'µg/L', dp: 2, min: 0, max: 1000,
   bands: ctx => { const L = psaLimit(ctx.age); return cuts([[null, L + EPS, 'g'], [L + EPS, null, 'r']]); },
   note: ctx => `Upper limit for age ${ctx.age == null ? '(age not set)' : ctx.age}: ${psaLimit(ctx.age)} µg/L` });
 def('bowel', { label: 'Bowel cancer screening', kind: 'sel', options: SCREEN_RES, status: resultStatus,
-  typeKey: 'bowel_type', types: BOWEL_TYPES, applies: () => true, hint: 'Optional. Everyone from 45.' });
+  typeKey: 'bowel_type', types: BOWEL_TYPES, applies: () => true, hint: 'Optional. Everyone from 45. Stool test yearly, or colonoscopy every 10 years.' });
 
 // 9. Dental
 def('den_res', { label: 'Overall dental result', kind: 'sel', options: RESULT_OPTS, status: resultStatus });
 def('den_find', { label: 'Dental findings', kind: 'multi', options: DEN_FIND, status: () => 'i' });
 def('den_note', { label: 'Dental notes', kind: 'text' });
 
+/* Custom tests ("My tests"), saved in meta 'custom' */
+let customTests = []; // [{id, label, unit, lo, hi, margin, dp}]
+function customBands(t) {
+  const m = (t.margin == null ? 10 : t.margin) / 100;
+  const lo = t.lo, hi = t.hi;
+  if (lo == null && hi == null) return null;
+  const out = [];
+  if (lo != null) {
+    if (m > 0) { out.push({ lo: null, hi: lo * (1 - m), s: 'r' }); out.push({ lo: lo * (1 - m), hi: lo, s: 'a' }); }
+    else out.push({ lo: null, hi: lo, s: 'r' });
+  }
+  out.push({ lo: lo != null ? lo : null, hi: hi != null ? hi + EPS : null, s: 'g' });
+  if (hi != null) {
+    if (m > 0) { out.push({ lo: hi + EPS, hi: hi * (1 + m) + EPS, s: 'a' }); out.push({ lo: hi * (1 + m) + EPS, hi: null, s: 'r' }); }
+    else out.push({ lo: hi + EPS, hi: null, s: 'r' });
+  }
+  return out;
+}
+function registerCustom() {
+  Object.keys(P).forEach(k => { if (P[k].custom) delete P[k]; });
+  const gi = GROUPS.findIndex(g => g.id === 'my');
+  if (gi >= 0) GROUPS.splice(gi, 1);
+  customTests.forEach(t => {
+    const b = customBands(t);
+    const o = { label: t.label, unit: t.unit || '', dp: t.dp == null ? 1 : t.dp, min: -1e9, max: 1e9, custom: true };
+    if (b) o.bands = () => customBands(t); else o.status = () => 'i';
+    def(t.id, o);
+  });
+  if (customTests.length) GROUPS.push({ id: 'my', n: 10, title: 'My tests', params: customTests.map(t => t.id) });
+}
 const GROUPS = [
   { id: 'bp', n: 1, title: 'Blood pressure', params: ['bp_sys', 'bp_dia'] },
   { id: 'glu', n: 2, title: 'Blood glucose', params: ['fpg', 'rpg', 'hba1c'] },
@@ -446,7 +515,7 @@ function confirmBox(title, text, okLabel, danger) {
 
 function go(hash) { if (location.hash === '#' + hash) route(); else location.hash = hash; }
 
-const TOP = ['home', 'add', 'history', 'settings'];
+const TOP = ['home', 'add', 'reminders', 'history', 'settings'];
 function route() {
   destroyCharts();
   window.scrollTo(0, 0);
@@ -462,9 +531,15 @@ function route() {
     case 'param': renderParam(arg); break;
     case 'settings': renderSettings(); break;
     case 'about': renderAbout(); break;
+    case 'reminders': renderReminders(); break;
+    case 'report': renderReport(); break;
+    case 'mytest': renderMyTest(arg || 'new'); break;
+    case 'limits': renderLimits(); break;
+    case 'pin': renderPin(arg); break;
     case 'welcome': renderWelcome(); break;
     default: renderHome();
   }
+  updateBadge();
 }
 function setTitle(t) { $('#pageTitle').textContent = t; }
 const disclaimerHTML = () => `<div class="disclaimer">&#9432; ${esc(DISCLAIMER)}</div>`;
@@ -478,6 +553,19 @@ function renderHome() {
   const vs = sortedVisits();
   let counts = { g: 0, a: 0, r: 0 };
   const cards = [];
+  const due = vs.length ? dueList() : [];
+  const dueLine = gid => {
+    if (!vs.length) return '';
+    if (gid === 'scr') {
+      const it = due.filter(d => d.group === 'scr' && d.s !== 'n');
+      if (!it.length) return '';
+      const o = it.filter(d => d.s === 'r').length, a = it.filter(d => d.s === 'a').length;
+      return `<div class="due">${o || a ? `${o ? chip('r', o + ' need attention') : ''} ${a ? chip('a', a + ' due or not done') : ''}` : chip('g', 'Screening up to date')} <a href="#reminders">Details</a></div>`;
+    }
+    const d = due.find(x => x.id === 'g_' + gid);
+    if (!d || !d.last) return '';
+    return `<div class="due">Next due ${fmtDate(d.next)} ${d.s !== 'g' ? chip(d.s, d.word) : ''}</div>`;
+  };
 
   GROUPS.forEach(g => {
     const rows = [];
@@ -502,6 +590,7 @@ function renderHome() {
     const w = worst(sts);
     cards.push(`<section class="card">
       <h2><span class="grow">${g.n}. ${esc(g.title)}</span>${rows.length ? chip(w || 'i', w ? STATUS_WORD[w] : 'Recorded') : chip('n', 'No result yet')}</h2>
+      ${dueLine(g.id)}
       ${rows.length ? rows.join('') : `<p class="muted small" style="margin:0">No results entered yet. <a href="#add">Add results</a></p>`}
     </section>`);
   });
@@ -522,6 +611,13 @@ function renderHome() {
       <div class="sr"><b>${counts.r}</b><span>Abnormal</span></div>
       <div class="sn"><b>${vs.length}</b><span>Check dates</span></div>
     </div>` : ''}
+    ${vs.length ? (() => {
+      const o = due.filter(d => d.s === 'r').length, a = due.filter(d => d.s === 'a').length;
+      return `<div class="card remind" onclick="go('reminders')">
+        <span class="ri">&#9200;</span><div class="grow"><b>${o || a ? [o ? o + ' overdue or need follow-up' : '', a ? a + ' due soon or not done' : ''].filter(Boolean).join(' · ') : 'All checks up to date'}</b>
+        <div class="muted small">See when each check and screening test is next due</div></div><span class="chev">&#8250;</span></div>
+        <button class="btn ghost block" style="margin-bottom:12px" onclick="go('report')">&#128196; Report for doctor (PDF)</button>`;
+    })() : ''}
     ${empty}
     ${cards.join('')}
     ${disclaimerHTML()}`;
@@ -1050,7 +1146,360 @@ function renderVisit(id) {
 }
 
 /* ---------------------------------------------------------
-   13. Settings, profile, backup
+   13. Due dates and reminders
+   --------------------------------------------------------- */
+const ANNUAL_GROUPS = ['bp', 'glu', 'lip', 'kid', 'body', 'liv', 'eye'];
+let settings = { k: 'settings', dentalMonths: 12 };
+const SCREEN_RULES = [
+  { key: 'cerv', label: 'Cervical screening', sex: 'F', from: 25, to: 65, months: v => v.cerv_type === 'HPV test' ? 60 : 36, rule: 'Women 25 to 65: every 3 years (Pap smear or VIA), every 5 years (HPV test)' },
+  { key: 'cbe', label: 'Clinical breast examination', sex: 'F', from: 25, months: () => 12, rule: 'Women from 25: yearly' },
+  { key: 'mammo', label: 'Breast imaging (mammogram)', sex: 'F', from: 40, months: () => 24, rule: 'Women from 40: every 2 years' },
+  { key: 'psa', label: 'PSA (prostate)', sex: 'M', from: 45, months: () => 12, rule: 'Men from 45: yearly' },
+  { key: 'bowel', label: 'Bowel cancer screening', from: 45, months: v => v.bowel_type === 'Colonoscopy' ? 120 : 12, optional: true, rule: 'Everyone from 45 (optional): stool test yearly, colonoscopy every 10 years' }
+];
+
+function addMonths(iso, m) {
+  const [y, mo, d] = iso.split('-').map(Number);
+  const t = new Date(y, mo - 1 + m, 1);
+  const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
+  t.setDate(Math.min(d, last));
+  const p = n => String(n).padStart(2, '0');
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
+}
+function daysBetween(a, b) { return Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000); }
+function relDays(iso) {
+  const d = daysBetween(todayISO(), iso);
+  const a = Math.abs(d);
+  const txt = a === 0 ? 'today' : a < 14 ? `${a} day${a === 1 ? '' : 's'}` : a < 60 ? `${Math.round(a / 7)} weeks` : a < 730 ? `${Math.round(a / 30.4)} months` : `${round(a / 365.25, 1)} years`;
+  if (a === 0) return 'today';
+  return d > 0 ? `in ${txt}` : `${txt} ago`;
+}
+function lastWith(test) {
+  const vs = sortedVisits();
+  for (let i = vs.length - 1; i >= 0; i--) if (test(vs[i])) return vs[i];
+  return null;
+}
+function dueFromLast(lastDate, months) {
+  const next = addMonths(lastDate, months);
+  const d = daysBetween(todayISO(), next);
+  if (d < 0) return { next, s: 'r', word: 'Overdue' };
+  if (d <= 61) return { next, s: 'a', word: 'Due soon' };
+  return { next, s: 'g', word: 'Up to date' };
+}
+function dueList() {
+  const out = [];
+  const pc = profileCtx();
+  const make = (o, last, months) => {
+    if (!last) return Object.assign(o, { last: null, next: null, s: 'a', word: o.optional ? 'Not yet done (optional)' : 'Not yet done' });
+    const r = dueFromLast(last.date, months);
+    return Object.assign(o, { last: last.date, next: r.next, s: r.s, word: r.word });
+  };
+  ANNUAL_GROUPS.forEach(gid => {
+    const g = GROUPS.find(x => x.id === gid);
+    const last = lastWith(x => g.params.some(k => !isBlank(x.v[k])));
+    out.push(make({ id: 'g_' + gid, label: g.title, group: gid, rule: 'Yearly' }, last, 12));
+  });
+  const dm = settings.dentalMonths || 12;
+  out.push(make({ id: 'g_den', label: 'Dental examination', group: 'den', rule: `Every ${dm} months` },
+    lastWith(x => ['den_res', 'den_find', 'den_note'].some(k => !isBlank(x.v[k]))), dm));
+
+  SCREEN_RULES.forEach(r => {
+    if (r.sex && pc.sex && pc.sex !== r.sex) return; // not for this sex
+    const o = { id: 's_' + r.key, label: r.label, group: 'scr', rule: r.rule, optional: r.optional };
+    const last = lastWith(x => !isBlank(x.v[r.key]));
+    if ((r.sex && !pc.sex) || pc.age == null) {
+      out.push(Object.assign(o, { last: last ? last.date : null, next: null, s: 'n', word: 'Set sex and date of birth' })); return;
+    }
+    if (pc.age < r.from) { out.push(Object.assign(o, { last: last ? last.date : null, next: null, s: 'n', word: `From age ${r.from}` })); return; }
+    if (r.to && pc.age > r.to) { out.push(Object.assign(o, { last: last ? last.date : null, next: null, s: 'n', word: `Usually stops at ${r.to}` })); return; }
+    if (last) {
+      const val = last.v[r.key];
+      const st = statusOf(r.key, val, last);
+      if (val === 'Awaiting result') { out.push(Object.assign(o, { last: last.date, next: null, s: 'a', word: 'Awaiting result' })); return; }
+      if (st === 'r') { out.push(Object.assign(o, { last: last.date, next: null, s: 'r', word: 'Abnormal: see doctor' })); return; }
+      out.push(make(o, last, r.months(last.v)));
+    } else out.push(make(o, null, 0));
+  });
+  return out;
+}
+function updateBadge() {
+  const b = document.getElementById('remBadge');
+  if (!b) return;
+  const n = state.visits.length || state.profile ? dueList().filter(d => d.s === 'r').length : 0;
+  b.textContent = n; b.hidden = !n;
+}
+
+function renderReminders() {
+  setTitle('Reminders');
+  const order = { r: 0, a: 1, g: 2, n: 3 };
+  const list = dueList().sort((x, y) => order[x.s] - order[y.s] || String(x.next || '0').localeCompare(String(y.next || '0')));
+  const c = { r: 0, a: 0, g: 0 };
+  list.forEach(d => { if (c[d.s] != null) c[d.s]++; });
+  const row = d => `<div class="row static">
+      <div class="lbl">${esc(d.label)}<small>${d.last ? 'Last done ' + fmtDate(d.last) : 'No record yet'}${d.next ? ' · Next due ' + fmtDate(d.next) + ' (' + relDays(d.next) + ')' : ''}</small><small>${esc(d.rule)}</small></div>
+      ${chip(d.s, d.word)}</div>`;
+  const sect = (title, items) => items.length ? `<section class="card"><h2>${title}</h2>${items.map(row).join('')}</section>` : '';
+  view().innerHTML = `<div class="summary s3">
+      <div class="sr"><b>${c.r}</b><span>Overdue or follow-up</span></div>
+      <div class="sa"><b>${c.a}</b><span>Due soon or not done</span></div>
+      <div class="sg"><b>${c.g}</b><span>Up to date</span></div></div>
+    ${!state.profile || !state.profile.sex || !state.profile.dob ? `<div class="card"><p class="muted small" style="margin:0"><a href="#settings">Add your sex and date of birth</a> so the app shows the screening that applies to you.</p></div>` : ''}
+    ${sect('Health checks', list.filter(d => d.group !== 'scr'))}
+    ${sect('Cancer screening', list.filter(d => d.group === 'scr'))}
+    <p class="muted small">Reminders show here and on the Home screen whenever you open the app. A red number on the Reminders button means something is overdue. You can change the dental check interval in Settings.</p>
+    ${disclaimerHTML()}`;
+}
+
+/* ---------------------------------------------------------
+   14. Report for the doctor (print or save as PDF)
+   --------------------------------------------------------- */
+function renderReport() {
+  setTitle('Report for doctor');
+  const pr = state.profile || {};
+  const vs = sortedVisits();
+  if (!vs.length) {
+    view().innerHTML = `<div class="card empty"><p class="muted">Add some results first. The report summarises your latest results and trends.</p><button class="btn" onclick="go('add')">Add results</button></div>`;
+    return;
+  }
+  const age = ageAt(pr.dob);
+  const conds = Object.entries(pr.cond || {}).filter(([, v]) => v).map(([k]) => ({ diabetes: 'Diabetes', hypertension: 'Hypertension', heart: 'Heart disease', kidney: 'Kidney disease' }[k]));
+  const groups = GROUPS.map(g => {
+    const rows = g.params.map(k => {
+      const h = historyOf(k);
+      if (!h.length) return '';
+      const p = P[k];
+      const L = h[h.length - 1], prev = h.length > 1 ? h[h.length - 2] : null;
+      const s = statusOf(k, L.value, L.visit);
+      const extra = p.extra && typeof L.value === 'number' ? ' · ' + p.extra(L.value) : '';
+      const t = p.typeKey && L.visit.v[p.typeKey] ? ` (${L.visit.v[p.typeKey]})` : '';
+      let change = '';
+      if (prev && typeof L.value === 'number' && typeof prev.value === 'number') {
+        const d = L.value - prev.value;
+        change = Math.abs(d) < 1e-9 ? '→ same' : (d > 0 ? '↑ ' : '↓ ') + Math.abs(d).toFixed(p.dp);
+      }
+      return `<tr><td>${esc(p.label)}${esc(t)}</td>
+        <td><b>${esc(fmtVal(k, L.value))}</b> ${esc(p.unit || '')}${esc(extra)}</td>
+        <td>${s ? chip(s, statusWord(k, L.value, s)) : ''}</td>
+        <td>${fmtDate(L.visit.date)}</td>
+        <td>${prev ? esc(fmtVal(k, prev.value)) + '<br><span class="muted">' + fmtDate(prev.visit.date) + '</span>' : '—'}</td>
+        <td>${change}</td></tr>`;
+    }).join('');
+    return rows ? `<h3>${g.n}. ${esc(g.title)}</h3><table class="rep"><thead><tr><th>Test</th><th>Latest</th><th>Status</th><th>Date</th><th>Previous</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>` : '';
+  }).join('');
+  const due = dueList().filter(d => d.s !== 'n');
+  view().innerHTML = `<div class="no-print card">
+      <p style="margin-top:0">This report lists your latest results, the previous value and the change, plus your screening dates.</p>
+      <button class="btn block" id="printBtn">&#128196; Save as PDF or print</button>
+      <p class="muted small" style="margin-bottom:0">On the print screen, choose <b>Save as PDF</b> as the printer, then share the file with your doctor.</p>
+    </div>
+    <div class="report">
+      <div class="rep-head"><div><h2>Health check summary</h2><div class="muted">Health Track · generated ${fmtDateLong(todayISO())}</div></div></div>
+      <table class="rep meta"><tbody>
+        <tr><td>Name</td><td>${esc(pr.name || '—')}</td><td>Age / sex</td><td>${age != null ? age + ' years' : '—'} / ${pr.sex === 'M' ? 'Male' : pr.sex === 'F' ? 'Female' : '—'}</td></tr>
+        <tr><td>Known conditions</td><td>${esc(conds.join(', ') || 'None recorded')}</td><td>Check dates</td><td>${vs.length} (${fmtDate(vs[0].date)} to ${fmtDate(vs[vs.length - 1].date)})</td></tr>
+      </tbody></table>
+      ${groups}
+      <h3>Screening and next checks</h3>
+      <table class="rep"><thead><tr><th>Check</th><th>Last done</th><th>Next due</th><th>Status</th></tr></thead><tbody>
+        ${due.map(d => `<tr><td>${esc(d.label)}</td><td>${d.last ? fmtDate(d.last) : '—'}</td><td>${d.next ? fmtDate(d.next) : '—'}</td><td>${chip(d.s, d.word)}</td></tr>`).join('')}
+      </tbody></table>
+      <p class="small muted">All values in SI units. Status uses the app's default limits${Object.keys(limitOverrides).length ? ', some of which were changed by the user' : ''}, or the laboratory's reference range where it was entered. eGFR by CKD-EPI 2021.</p>
+      ${disclaimerHTML()}
+      <p class="small muted">Generated by Health Track v${APP_VERSION} (Ndu Apps).</p>
+    </div>`;
+  $('#printBtn').onclick = () => { try { window.print(); } catch (e) { toast('Printing is not available here'); } };
+}
+
+/* ---------------------------------------------------------
+   15. PIN lock (a privacy screen; data itself is not encrypted)
+   --------------------------------------------------------- */
+let pinRec = null; // { k:'pin', salt, hash }
+async function hashPin(pin, salt) {
+  const data = new TextEncoder().encode(salt + ':' + pin);
+  if (window.crypto && crypto.subtle) {
+    const buf = await crypto.subtle.digest('SHA-256', data);
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  let h = 2166136261;
+  for (const b of data) { h ^= b; h = Math.imul(h, 16777619) >>> 0; }
+  return 'f' + h.toString(16);
+}
+function keypadHTML(title, sub) {
+  return `<div class="pinpad">
+    <img src="icons/icon-192.png" alt="" class="pin-logo">
+    <h2 class="pin-title">${esc(title)}</h2><p class="pin-sub">${esc(sub || '')}</p>
+    <div class="pin-dots"><span></span><span></span><span></span><span></span></div>
+    <div class="pin-msg" role="alert"></div>
+    <div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button type="button" data-k="${n}">${n}</button>`).join('')}
+      <button type="button" data-k="left" class="kx"></button><button type="button" data-k="0">0</button><button type="button" data-k="del" class="kx" aria-label="Delete">&#9003;</button></div>
+  </div>`;
+}
+function attachKeypad(root, onComplete, left) {
+  let entered = '', locked = false;
+  const dots = root.querySelectorAll('.pin-dots span');
+  const msg = root.querySelector('.pin-msg');
+  const leftBtn = root.querySelector('[data-k="left"]');
+  if (left) leftBtn.textContent = left.label; else leftBtn.style.visibility = 'hidden';
+  const paint = () => dots.forEach((d, i) => d.classList.toggle('on', i < entered.length));
+  const ctl = {
+    reset() { entered = ''; paint(); },
+    error(t) { entered = ''; paint(); msg.textContent = t; const pd = root.querySelector('.pin-dots'); pd.classList.remove('shake'); void pd.offsetWidth; pd.classList.add('shake'); },
+    title(t, s) { root.querySelector('.pin-title').textContent = t; root.querySelector('.pin-sub').textContent = s || ''; },
+    clearMsg() { msg.textContent = ''; },
+    disable(ms) { locked = true; setTimeout(() => { locked = false; msg.textContent = ''; }, ms); }
+  };
+  root.querySelector('.keys').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const k = b.dataset.k;
+    if (k === 'left') { left && left.onClick(); return; }
+    if (locked) return;
+    if (k === 'del') { entered = entered.slice(0, -1); paint(); return; }
+    if (entered.length >= 4) return;
+    entered += k; paint();
+    if (entered.length === 4) { const pin = entered; setTimeout(() => onComplete(pin, ctl), 120); }
+  });
+  return ctl;
+}
+async function showLock() {
+  if (!pinRec || document.getElementById('lock')) return;
+  const el = document.createElement('div');
+  el.id = 'lock'; el.className = 'lock';
+  el.innerHTML = keypadHTML('Enter your PIN', 'Health Track is locked');
+  document.body.appendChild(el);
+  let tries = 0;
+  attachKeypad(el, async (pin, ctl) => {
+    if (await hashPin(pin, pinRec.salt) === pinRec.hash) { el.remove(); return; }
+    tries++;
+    if (tries >= 5) { tries = 0; ctl.error('Too many tries. Please wait 30 seconds.'); ctl.disable(30000); }
+    else ctl.error(`Wrong PIN. ${5 - tries} ${5 - tries === 1 ? 'try' : 'tries'} left before a short wait.`);
+  }, { label: 'Forgot?', onClick: forgotPin });
+}
+async function forgotPin() {
+  const ok = await confirmBox('Forgot your PIN?', 'A PIN cannot be recovered. You can delete all data on this phone and start again, then use Restore backup if you saved a backup file.', 'Delete all data', true);
+  if (!ok) return;
+  await store.clear('visits'); await store.clear('meta');
+  location.hash = ''; location.reload();
+}
+function renderPin(mode) {
+  const steps = { set: ['new', 'confirm'], change: ['current', 'new', 'confirm'], remove: ['current'] }[mode];
+  if (!steps || (mode !== 'set' && !pinRec)) { go('settings'); return; }
+  setTitle(mode === 'set' ? 'Set a PIN' : mode === 'change' ? 'Change PIN' : 'Remove PIN');
+  const T = {
+    current: ['Enter your current PIN', ''],
+    new: ['Choose a 4-digit PIN', 'Avoid easy ones like 1234 or 0000'],
+    confirm: ['Enter the new PIN again', 'To make sure it is right']
+  };
+  view().innerHTML = `<div class="card">${keypadHTML(...T[steps[0]])}</div>
+    <p class="muted small">The PIN hides your results from anyone who picks up your phone. If you forget it, the only way back in is to delete the app's data, so keep a backup file.</p>`;
+  const root = view().querySelector('.pinpad');
+  let step = 0, first = '';
+  const setStep = c => c.title(...T[steps[step]]);
+  attachKeypad(root, async (pin, ctl) => {
+    const st = steps[step];
+    if (st === 'current') {
+      if (await hashPin(pin, pinRec.salt) !== pinRec.hash) { ctl.error('Wrong PIN. Try again.'); return; }
+      if (mode === 'remove') { await store.del('meta', 'pin'); pinRec = null; toast('PIN removed'); go('settings'); return; }
+    }
+    if (st === 'new') {
+      if (/^(\d)\1{3}$/.test(pin) || '0123456789'.includes(pin) || '9876543210'.includes(pin)) { ctl.error('That PIN is too easy to guess. Choose another.'); return; }
+      first = pin;
+    }
+    if (st === 'confirm') {
+      if (pin !== first) { step = steps.indexOf('new'); setStep(ctl); ctl.error('The PINs did not match. Choose your PIN again.'); return; }
+      const salt = uid();
+      pinRec = { k: 'pin', salt, hash: await hashPin(pin, salt) };
+      await store.put('meta', pinRec);
+      toast('PIN set. Health Track will ask for it when opened.', 3500);
+      go('settings'); return;
+    }
+    step++; setStep(ctl); ctl.reset(); ctl.clearMsg();
+  }, { label: 'Cancel', onClick: () => go('settings') });
+}
+
+/* ---------------------------------------------------------
+   16. My tests (custom tests) and editable limits
+   --------------------------------------------------------- */
+async function saveCustom() { await store.put('meta', { k: 'custom', list: customTests }); registerCustom(); }
+function renderMyTest(id) {
+  const t = id && id !== 'new' ? customTests.find(x => x.id === id) : null;
+  if (id !== 'new' && !t) { go('settings'); return; }
+  setTitle(t ? 'Edit test' : 'Add a test');
+  const v = (x) => x == null ? '' : esc(x);
+  view().innerHTML = `<form class="card" id="mtForm" novalidate>
+      <div class="field"><label for="mt_label">Test name</label><input type="text" id="mt_label" value="${v(t && t.label)}" placeholder="e.g. TSH, Vitamin D, Uric acid" maxlength="40"></div>
+      <div class="field"><label for="mt_unit">Unit</label><input type="text" id="mt_unit" value="${v(t && t.unit)}" placeholder="e.g. mIU/L, nmol/L, µmol/L" maxlength="20"></div>
+      <div class="grid2">
+        <div class="field"><label for="mt_lo">Lower limit</label><input type="number" inputmode="decimal" step="any" id="mt_lo" value="${v(t && t.lo)}" placeholder="optional"></div>
+        <div class="field"><label for="mt_hi">Upper limit</label><input type="number" inputmode="decimal" step="any" id="mt_hi" value="${v(t && t.hi)}" placeholder="optional"></div>
+      </div>
+      <div class="hint">Within the limits shows green. Leave both blank to just record and graph the value.</div>
+      <div class="grid2">
+        <div class="field"><label for="mt_margin">Borderline margin <span class="unit">(%)</span></label><input type="number" inputmode="decimal" step="any" id="mt_margin" value="${t ? v(t.margin) : 10}"></div>
+        <div class="field"><label for="mt_dp">Decimal places</label><select id="mt_dp">${[0, 1, 2, 3].map(n => `<option ${((t ? t.dp : 1) === n) ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      </div>
+      <div class="hint">Values just outside a limit (within this %) show amber; beyond it, red. Use 0 for no amber.</div>
+      <div class="btn-row">${t ? '<button type="button" class="btn danger" id="mtDel" style="flex:0 0 auto">Delete</button>' : ''}<button type="submit" class="btn">Save test</button></div>
+    </form>${disclaimerHTML()}`;
+  $('#mtForm').onsubmit = async e => {
+    e.preventDefault();
+    const label = $('#mt_label').value.trim();
+    const lo = num($('#mt_lo').value), hi = num($('#mt_hi').value);
+    let margin = num($('#mt_margin').value); if (margin == null) margin = 0;
+    if (!label) { toast('Enter a test name'); return; }
+    if (Object.values(P).some(p => !p.custom && p.label.toLowerCase() === label.toLowerCase()) || customTests.some(x => x.label.toLowerCase() === label.toLowerCase() && (!t || x.id !== t.id))) { toast('A test with that name already exists'); return; }
+    if (lo != null && hi != null && lo >= hi) { toast('The lower limit must be below the upper limit'); return; }
+    if (margin < 0 || margin > 50) { toast('Borderline margin should be between 0 and 50%'); return; }
+    const rec = { id: t ? t.id : 'c_' + uid(), label, unit: $('#mt_unit').value.trim(), lo, hi, margin, dp: Number($('#mt_dp').value) };
+    if (t) customTests[customTests.indexOf(t)] = rec; else customTests.push(rec);
+    await saveCustom();
+    toast(t ? 'Test updated' : 'Test added. It now appears under "My tests" when you add results.', 3500);
+    go('settings');
+  };
+  if (t) $('#mtDel').onclick = async () => {
+    const ok = await confirmBox('Delete this test?', `"${t.label}" will be removed from the app. Results already entered for it will be hidden.`, 'Delete', true);
+    if (!ok) return;
+    customTests = customTests.filter(x => x.id !== t.id);
+    await saveCustom(); toast('Test deleted'); go('settings');
+  };
+}
+
+function renderLimits() {
+  setTitle('Limits');
+  view().innerHTML = `<div class="card"><p class="muted small" style="margin:0">These limits decide the colours for all past and new results. When you enter your lab's own reference range with a result, that range is used instead of the default range here. Changes apply on this phone only.</p></div>
+    <form id="limForm" novalidate>
+    ${LIMIT_DEFS.map(d => {
+      const changed = d.fields.some(([f]) => lim(d.key, f) !== DEFAULT_LIMITS[d.key][f]);
+      return `<details class="sect" data-key="${d.key}"><summary><span class="grow">${esc(d.label)}${d.unit ? ` <span class="muted small">(${esc(d.unit)})</span>` : ''}</span>${changed ? '<span class="filled" style="color:var(--a)">Changed</span>' : ''}</summary>
+        <div class="sect-body"><div class="grid2">${d.fields.map(([f, label, dv]) => `<div class="field"><label for="L_${d.key}_${f}">${esc(label)}</label>
+          <input type="number" inputmode="decimal" step="any" id="L_${d.key}_${f}" value="${lim(d.key, f)}"><div class="hint">Default ${dv}</div></div>`).join('')}</div></div></details>`;
+    }).join('')}
+    <div class="sticky-save btn-row"><button type="button" class="btn light" id="limReset">Restore defaults</button><button type="submit" class="btn">Save limits</button></div>
+    </form>${disclaimerHTML()}`;
+  $('#limForm').onsubmit = async e => {
+    e.preventDefault();
+    const o = {};
+    for (const d of LIMIT_DEFS) {
+      const vals = {};
+      d.fields.forEach(([f]) => { vals[f] = num($(`#L_${d.key}_${f}`).value); });
+      const err = checkLimit(d, vals);
+      if (err) { const det = document.querySelector(`details[data-key="${d.key}"]`); det.open = true; det.scrollIntoView({ block: 'center' }); toast(err, 4000); return; }
+      d.fields.forEach(([f]) => { if (vals[f] !== DEFAULT_LIMITS[d.key][f]) { o[d.key] = o[d.key] || {}; o[d.key][f] = vals[f]; } });
+    }
+    limitOverrides = o;
+    await store.put('meta', { k: 'limits', o });
+    toast('Limits saved'); go('settings');
+  };
+  $('#limReset').onclick = async () => {
+    const ok = await confirmBox('Restore default limits?', 'All limits go back to the app defaults.', 'Restore');
+    if (!ok) return;
+    limitOverrides = {};
+    await store.put('meta', { k: 'limits', o: {} });
+    toast('Default limits restored'); renderLimits();
+  };
+}
+
+/* ---------------------------------------------------------
+   17. Settings, profile, backup
    --------------------------------------------------------- */
 function profileFormHTML(pr) {
   pr = pr || {};
@@ -1085,6 +1534,7 @@ async function saveProfile() {
   if (pr.dob && ageAt(pr.dob) == null) { toast('Please check the date of birth'); return false; }
   await store.put('meta', pr);
   state.profile = pr;
+  updateBadge();
   toast('Profile saved');
   return true;
 }
@@ -1108,10 +1558,33 @@ function renderWelcome() {
 
 function renderSettings() {
   setTitle('Settings');
+  const nLim = Object.keys(limitOverrides).length;
   view().innerHTML = `<div class="card"><h2>Profile</h2>${profileFormHTML(state.profile)}
       <button class="btn block" id="saveP">Save profile</button></div>
+
+    <div class="card"><h2><span class="grow">My tests</span></h2>
+      <p class="muted small" style="margin-top:0">Add any other test you track (for example TSH, vitamin D, uric acid, haemoglobin). Each gets colours and a graph.</p>
+      ${customTests.map(t => `<div class="row" onclick="go('mytest/${t.id}')"><div class="lbl">${esc(t.label)}<small>${esc(t.unit || 'no unit')} · ${t.lo != null || t.hi != null ? `limits ${t.lo != null ? t.lo : '—'} to ${t.hi != null ? t.hi : '—'}` : 'no limits'}</small></div><span class="chev">&#8250;</span></div>`).join('')}
+      <button class="btn ghost block" style="margin-top:8px" onclick="go('mytest/new')">+ Add a test</button></div>
+
+    <div class="card">
+      <div class="row" onclick="go('limits')"><div class="lbl">Limits for colour codes<small>${nLim ? nLim + ' changed from the defaults' : 'Using the app defaults'}</small></div><span class="chev">&#8250;</span></div>
+      <div class="row" onclick="go('report')"><div class="lbl">Report for doctor<small>Save your results as a PDF or print them</small></div><span class="chev">&#8250;</span></div>
+    </div>
+
+    <div class="card"><h2>Reminders</h2>
+      <div class="field"><label for="s_dental">Dental check every</label>
+        <select id="s_dental"><option value="12" ${settings.dentalMonths !== 6 ? 'selected' : ''}>12 months</option><option value="6" ${settings.dentalMonths === 6 ? 'selected' : ''}>6 months</option></select></div>
+    </div>
+
+    <div class="card"><h2>PIN lock</h2>
+      <p class="muted small" style="margin-top:0">${pinRec ? 'A PIN is set. Health Track asks for it when you open the app or return after a minute away.' : 'Ask for a 4-digit PIN when the app opens, so others cannot see your results.'}</p>
+      ${pinRec ? `<div class="btn-row"><button class="btn ghost" onclick="go('pin/change')">Change PIN</button><button class="btn light" onclick="go('pin/remove')">Remove PIN</button></div>`
+        : `<button class="btn ghost block" onclick="go('pin/set')">Set a PIN</button>`}
+    </div>
+
     <div class="card"><h2>Backup</h2>
-      <p class="muted small" style="margin-top:0">Your results are stored only on this phone. Save a backup file regularly and keep it somewhere safe (for example Google Drive or email it to yourself).</p>
+      <p class="muted small" style="margin-top:0">Your results are stored only on this phone. Save a backup file regularly and keep it somewhere safe (for example Google Drive or email it to yourself). The backup includes your tests, limits and settings, but not your PIN.</p>
       <div class="btn-row"><button class="btn ghost" id="exp">&#8681; Save backup</button><button class="btn ghost" id="imp">&#8679; Restore backup</button></div>
       <input type="file" id="impFile" accept=".json,application/json" hidden>
     </div>
@@ -1120,6 +1593,7 @@ function renderSettings() {
     <div class="card"><div class="row" onclick="go('about')"><div class="lbl">About Health Track<small>Version ${APP_VERSION} · sources of the limits</small></div><span class="chev">&#8250;</span></div></div>
     ${disclaimerHTML()}`;
   $('#saveP').onclick = saveProfile;
+  $('#s_dental').onchange = async e => { settings.dentalMonths = Number(e.target.value); await store.put('meta', settings); updateBadge(); toast('Dental reminder updated'); };
   $('#exp').onclick = exportData;
   $('#imp').onclick = () => $('#impFile').click();
   $('#impFile').onchange = importData;
@@ -1127,7 +1601,7 @@ function renderSettings() {
 }
 
 function exportData() {
-  const data = { app: 'Health Track', format: 1, version: APP_VERSION, exported: new Date().toISOString(), profile: state.profile, visits: sortedVisits() };
+  const data = { app: 'Health Track', format: 2, version: APP_VERSION, exported: new Date().toISOString(), profile: state.profile, visits: sortedVisits(), custom: customTests, limits: limitOverrides, settings };
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1143,20 +1617,25 @@ async function importData(e) {
   let data;
   try { data = JSON.parse(await f.text()); } catch (err) { toast('That file is not a Health Track backup'); return; }
   if (!data || data.app !== 'Health Track' || !Array.isArray(data.visits)) { toast('That file is not a Health Track backup'); return; }
-  const ok = await confirmBox('Restore this backup?', `It has ${data.visits.length} check date(s)${data.exported ? ' saved on ' + fmtDate(data.exported.slice(0, 10)) : ''}. It will replace everything currently in the app.`, 'Restore');
+  const ok = await confirmBox('Restore this backup?', `It has ${data.visits.length} check date(s)${data.exported ? ' saved on ' + fmtDate(data.exported.slice(0, 10)) : ''}. It will replace everything currently in the app (your PIN stays as it is).`, 'Restore');
   if (!ok) return;
   await store.clear('visits'); await store.clear('meta');
+  if (pinRec) await store.put('meta', pinRec);
   for (const v of data.visits) { if (v && v.id && v.date && v.v) await store.put('visits', v); }
   if (data.profile) await store.put('meta', Object.assign({}, data.profile, { k: 'profile' }));
+  if (Array.isArray(data.custom)) await store.put('meta', { k: 'custom', list: data.custom.filter(t => t && t.id && t.label) });
+  if (data.limits && typeof data.limits === 'object') await store.put('meta', { k: 'limits', o: data.limits });
+  if (data.settings) await store.put('meta', Object.assign({}, data.settings, { k: 'settings' }));
+  await store.put('meta', { k: 'welcomed', v: true });
   await loadAll();
   toast('Backup restored');
   go('home');
 }
 async function wipeAll() {
-  const ok = await confirmBox('Delete all data?', 'Your profile and all results will be removed from this phone. Save a backup first if you may need them. This cannot be undone.', 'Delete everything', true);
+  const ok = await confirmBox('Delete all data?', 'Your profile, results, tests, limits and PIN will be removed from this phone. Save a backup first if you may need them. This cannot be undone.', 'Delete everything', true);
   if (!ok) return;
   await store.clear('visits'); await store.clear('meta');
-  state.profile = null; state.visits = [];
+  await loadAll();
   toast('All data deleted');
   go('welcome');
 }
@@ -1166,30 +1645,38 @@ function renderAbout() {
   view().innerHTML = `<div class="card about">
     <h2>Health Track</h2>
     <p class="muted" style="margin-top:0">Version ${APP_VERSION} · by Ndu Apps</p>
-    <p>Health Track lets you record your annual health check results, see whether each one is normal, borderline or abnormal, and follow your trends over the years. All values are in SI units.</p>
-    <p><b>Your privacy:</b> your results are stored only on this device. Nothing is sent to any server.</p>
+    <p>Health Track lets you record your annual health check results, see whether each one is normal, borderline or abnormal, follow your trends over the years, and keep track of when each check and screening test is next due. All values are in SI units.</p>
+    <p><b>Your privacy:</b> your results are stored only on this device. Nothing is sent to any server. The PIN lock hides the app from others; it does not encrypt the data.</p>
     <h3>Where the default limits come from</h3>
     <ul>
       <li>Blood pressure: International Society of Hypertension (ISH) 2020 guideline</li>
       <li>Glucose and HbA1c: American Diabetes Association (ADA) Standards of Care</li>
-      <li>Lipids: common international targets (ESC/EAS); tighter LDL target for diabetes or heart disease</li>
+      <li>Lipids: common international targets (ESC/EAS); tighter targets for diabetes or heart disease</li>
       <li>Kidney: KDIGO 2024 CKD guideline; eGFR by CKD-EPI 2021 (without race)</li>
       <li>BMI: World Health Organization; waist-to-height ratio below 0.5</li>
       <li>Liver and electrolytes: your laboratory's reference range when entered, otherwise typical adult ranges</li>
       <li>Eye pressure: usual normal range 10–21 mmHg</li>
       <li>PSA: age-specific upper limits</li>
-      <li>Cancer screening: national and international screening guidance</li>
+      <li>Cancer screening intervals: WHO and national screening guidance</li>
     </ul>
-    <p class="muted small">Limits shown are for adults and are general guides. Your doctor may set different targets for you.</p>
+    <p class="muted small">Limits shown are for adults and are general guides. You can change them in Settings, and your doctor may set different targets for you.</p>
   </div>${disclaimerHTML()}`;
 }
 
 /* ---------------------------------------------------------
-   14. Start-up, service worker, updates
+   18. Start-up, service worker, updates
    --------------------------------------------------------- */
 async function loadAll() {
   state.profile = (await store.get('meta', 'profile')) || null;
   state.visits = (await store.all('visits')) || [];
+  const c = await store.get('meta', 'custom');
+  customTests = (c && Array.isArray(c.list)) ? c.list : [];
+  const l = await store.get('meta', 'limits');
+  limitOverrides = (l && l.o) || {};
+  const s = await store.get('meta', 'settings');
+  settings = Object.assign({ k: 'settings', dentalMonths: 12 }, s || {});
+  pinRec = (await store.get('meta', 'pin')) || null;
+  registerCustom();
 }
 
 function registerSW() {
@@ -1222,9 +1709,15 @@ async function init() {
   if (!db) toast('Storage is not available in this browser. Results will be lost when you close the app.', 6000);
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   await loadAll();
+  if (pinRec) showLock();
   document.querySelectorAll('.bottomnav button').forEach(b => b.onclick = () => go(b.dataset.go));
   $('#backBtn').onclick = () => { if (history.length > 1) history.back(); else go('home'); };
   window.addEventListener('hashchange', route);
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hiddenAt = Date.now();
+    else if (pinRec && hiddenAt && Date.now() - hiddenAt > 60000) showLock();
+  });
   const welcomed = await store.get('meta', 'welcomed');
   if (!state.profile && !welcomed && !state.visits.length && !location.hash) location.hash = 'welcome';
   route();

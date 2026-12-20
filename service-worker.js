@@ -1,6 +1,6 @@
 /* Health Track service worker — keeps the app working offline.
    Change CACHE_VERSION with every update so phones pick up the new files. */
-const CACHE_VERSION = 'healthtrack-v1.0.0';
+const CACHE_VERSION = 'healthtrack-v2.0.0';
 const APP_FILES = [
   './',
   './index.html',
@@ -15,7 +15,8 @@ const APP_FILES = [
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_VERSION).then(cache => cache.addAll(APP_FILES)));
+  // cache: 'reload' skips the browser's HTTP cache so the new version never stores old files
+  event.waitUntil(caches.open(CACHE_VERSION).then(cache => cache.addAll(APP_FILES.map(u => new Request(u, { cache: 'reload' })))));
 });
 
 self.addEventListener('activate', event => {
