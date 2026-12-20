@@ -5,7 +5,7 @@
    ========================================================= */
 'use strict';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '3.0.0';
 const DISCLAIMER = 'Health Track helps you record and follow your results. It does not diagnose. Discuss your results with a doctor.';
 
 /* ---------------------------------------------------------
@@ -536,6 +536,7 @@ function route() {
     case 'mytest': renderMyTest(arg || 'new'); break;
     case 'limits': renderLimits(); break;
     case 'pin': renderPin(arg); break;
+    case 'cloud': renderCloud(); break;
     case 'welcome': renderWelcome(); break;
     default: renderHome();
   }
@@ -813,9 +814,10 @@ function readForm(existing) {
   const visit = {
     id: existing ? existing.id : uid(),
     created: existing ? existing.created : Date.now(),
-    updated: Date.now(),
+    updated: existing ? Math.max(Date.now(), (existing.updated || 0) + 1) : Date.now(), // an edit is always newer than what it replaced
     date: form.date.value || todayISO(),
     v: {}, ranges: {}, bp: [], photo: formPhoto || null,
+    photoAt: formPhoto ? ((existing && existing.photo === formPhoto) ? (existing.photoAt || 1) : Date.now()) : null,
     note: ($('#f_note').value || '').trim()
   };
   const errors = [];
@@ -919,6 +921,7 @@ async function saveForm(existing) {
   if (visit.date > todayISO()) { toast('The date cannot be in the future'); return; }
   try {
     await store.put('visits', visit);
+    markDirty('v', visit.id);
     const i = state.visits.findIndex(x => x.id === visit.id);
     if (i >= 0) state.visits[i] = visit; else state.visits.push(visit);
     toast('Results saved');
@@ -935,6 +938,7 @@ async function deleteVisit(id) {
   if (!ok) return;
   await store.del('visits', id);
   state.visits = state.visits.filter(x => x.id !== id);
+  sync.tomb[id] = Math.max(Date.now(), (v.updated || 0) + 1); delete sync.dirty.v[id]; markDirty('t', id);
   toast('Results deleted');
   go('history');
 }
@@ -1419,7 +1423,11 @@ function renderPin(mode) {
 /* ---------------------------------------------------------
    16. My tests (custom tests) and editable limits
    --------------------------------------------------------- */
-async function saveCustom() { await store.put('meta', { k: 'custom', list: customTests }); registerCustom(); }
+async function saveCustom() {
+  metaStamp.custom = Math.max(Date.now(), (metaStamp.custom || 0) + 1);
+  await store.put('meta', { k: 'custom', list: customTests, updated: metaStamp.custom });
+  registerCustom(); markDirty('m', 'custom');
+}
 function renderMyTest(id) {
   const t = id && id !== 'new' ? customTests.find(x => x.id === id) : null;
   if (id !== 'new' && !t) { go('settings'); return; }
@@ -1486,14 +1494,18 @@ function renderLimits() {
       d.fields.forEach(([f]) => { if (vals[f] !== DEFAULT_LIMITS[d.key][f]) { o[d.key] = o[d.key] || {}; o[d.key][f] = vals[f]; } });
     }
     limitOverrides = o;
-    await store.put('meta', { k: 'limits', o });
+    metaStamp.limits = Math.max(Date.now(), (metaStamp.limits || 0) + 1);
+    await store.put('meta', { k: 'limits', o, updated: metaStamp.limits });
+    markDirty('m', 'limits');
     toast('Limits saved'); go('settings');
   };
   $('#limReset').onclick = async () => {
     const ok = await confirmBox('Restore default limits?', 'All limits go back to the app defaults.', 'Restore');
     if (!ok) return;
     limitOverrides = {};
-    await store.put('meta', { k: 'limits', o: {} });
+    metaStamp.limits = Math.max(Date.now(), (metaStamp.limits || 0) + 1);
+    await store.put('meta', { k: 'limits', o: {}, updated: metaStamp.limits });
+    markDirty('m', 'limits');
     toast('Default limits restored'); renderLimits();
   };
 }
@@ -1532,8 +1544,10 @@ function readProfileForm() {
 async function saveProfile() {
   const pr = readProfileForm();
   if (pr.dob && ageAt(pr.dob) == null) { toast('Please check the date of birth'); return false; }
+  pr.updated = Math.max(Date.now(), ((state.profile && state.profile.updated) || 0) + 1);
   await store.put('meta', pr);
   state.profile = pr;
+  markDirty('m', 'profile');
   updateBadge();
   toast('Profile saved');
   return true;
@@ -1569,6 +1583,7 @@ function renderSettings() {
 
     <div class="card">
       <div class="row" onclick="go('limits')"><div class="lbl">Limits for colour codes<small>${nLim ? nLim + ' changed from the defaults' : 'Using the app defaults'}</small></div><span class="chev">&#8250;</span></div>
+      <div class="row" onclick="go('cloud')"><div class="lbl">Cloud backup and sync<small>${esc(syncSummary())}</small></div><span class="chev">&#8250;</span></div>
       <div class="row" onclick="go('report')"><div class="lbl">Report for doctor<small>Save your results as a PDF or print them</small></div><span class="chev">&#8250;</span></div>
     </div>
 
@@ -1584,7 +1599,7 @@ function renderSettings() {
     </div>
 
     <div class="card"><h2>Backup</h2>
-      <p class="muted small" style="margin-top:0">Your results are stored only on this phone. Save a backup file regularly and keep it somewhere safe (for example Google Drive or email it to yourself). The backup includes your tests, limits and settings, but not your PIN.</p>
+      <p class="muted small" style="margin-top:0">${sync.enabled ? 'Cloud backup is on, but a backup file is still a good extra copy.' : 'Your results are stored only on this phone unless you turn on cloud backup.'} Save a backup file regularly and keep it somewhere safe (for example Google Drive or email it to yourself). The backup includes your tests, limits and settings, but not your PIN.</p>
       <div class="btn-row"><button class="btn ghost" id="exp">&#8681; Save backup</button><button class="btn ghost" id="imp">&#8679; Restore backup</button></div>
       <input type="file" id="impFile" accept=".json,application/json" hidden>
     </div>
@@ -1593,7 +1608,7 @@ function renderSettings() {
     <div class="card"><div class="row" onclick="go('about')"><div class="lbl">About Health Track<small>Version ${APP_VERSION} · sources of the limits</small></div><span class="chev">&#8250;</span></div></div>
     ${disclaimerHTML()}`;
   $('#saveP').onclick = saveProfile;
-  $('#s_dental').onchange = async e => { settings.dentalMonths = Number(e.target.value); await store.put('meta', settings); updateBadge(); toast('Dental reminder updated'); };
+  $('#s_dental').onchange = async e => { settings.dentalMonths = Number(e.target.value); settings.updated = Math.max(Date.now(), (settings.updated || 0) + 1); await store.put('meta', settings); markDirty('m', 'settings'); updateBadge(); toast('Dental reminder updated'); };
   $('#exp').onclick = exportData;
   $('#imp').onclick = () => $('#impFile').click();
   $('#impFile').onchange = importData;
@@ -1619,21 +1634,27 @@ async function importData(e) {
   if (!data || data.app !== 'Health Track' || !Array.isArray(data.visits)) { toast('That file is not a Health Track backup'); return; }
   const ok = await confirmBox('Restore this backup?', `It has ${data.visits.length} check date(s)${data.exported ? ' saved on ' + fmtDate(data.exported.slice(0, 10)) : ''}. It will replace everything currently in the app (your PIN stays as it is).`, 'Restore');
   if (!ok) return;
+  const keepSync = sync, oldIds = state.visits.map(v => v.id), now = Date.now();
   await store.clear('visits'); await store.clear('meta');
   if (pinRec) await store.put('meta', pinRec);
-  for (const v of data.visits) { if (v && v.id && v.date && v.v) await store.put('visits', v); }
-  if (data.profile) await store.put('meta', Object.assign({}, data.profile, { k: 'profile' }));
-  if (Array.isArray(data.custom)) await store.put('meta', { k: 'custom', list: data.custom.filter(t => t && t.id && t.label) });
-  if (data.limits && typeof data.limits === 'object') await store.put('meta', { k: 'limits', o: data.limits });
-  if (data.settings) await store.put('meta', Object.assign({}, data.settings, { k: 'settings' }));
+  const newIds = new Set();
+  for (const v of data.visits) { if (v && v.id && v.date && v.v) { v.updated = Math.max(v.updated || 0, now); await store.put('visits', v); newIds.add(v.id); } }
+  if (data.profile) await store.put('meta', Object.assign({}, data.profile, { k: 'profile', updated: now }));
+  if (Array.isArray(data.custom)) await store.put('meta', { k: 'custom', list: data.custom.filter(t => t && t.id && t.label), updated: now });
+  if (data.limits && typeof data.limits === 'object') await store.put('meta', { k: 'limits', o: data.limits, updated: now });
+  if (data.settings) await store.put('meta', Object.assign({}, data.settings, { k: 'settings', updated: now }));
   await store.put('meta', { k: 'welcomed', v: true });
+  oldIds.forEach(id => { if (!newIds.has(id)) keepSync.tomb[id] = now; });
+  await store.put('meta', keepSync);
   await loadAll();
+  if (sync.enabled) { markAllDirty(); await saveSync(); scheduleSync(500); }
   toast('Backup restored');
   go('home');
 }
 async function wipeAll() {
-  const ok = await confirmBox('Delete all data?', 'Your profile, results, tests, limits and PIN will be removed from this phone. Save a backup first if you may need them. This cannot be undone.', 'Delete everything', true);
+  const ok = await confirmBox('Delete all data?', 'Your profile, results, tests, limits and PIN will be removed from this phone. Save a backup first if you may need them. If cloud backup is on, this phone signs out and your cloud copy is kept. This cannot be undone.', 'Delete everything', true);
   if (!ok) return;
+  if (sync.enabled) await turnOffSync();
   await store.clear('visits'); await store.clear('meta');
   await loadAll();
   toast('All data deleted');
@@ -1646,7 +1667,7 @@ function renderAbout() {
     <h2>Health Track</h2>
     <p class="muted" style="margin-top:0">Version ${APP_VERSION} · by Ndu Apps</p>
     <p>Health Track lets you record your annual health check results, see whether each one is normal, borderline or abnormal, follow your trends over the years, and keep track of when each check and screening test is next due. All values are in SI units.</p>
-    <p><b>Your privacy:</b> your results are stored only on this device. Nothing is sent to any server. The PIN lock hides the app from others; it does not encrypt the data.</p>
+    <p><b>Your privacy:</b> your results are stored on this device. Nothing is sent anywhere unless you turn on cloud backup, which keeps a copy in your own private account (Google Firebase) that only you can open in the app when signed in. The PIN lock hides the app from others; it does not encrypt the data.</p>
     <h3>Where the default limits come from</h3>
     <ul>
       <li>Blood pressure: International Society of Hypertension (ISH) 2020 guideline</li>
@@ -1664,6 +1685,401 @@ function renderAbout() {
 }
 
 /* ---------------------------------------------------------
+   19. Cloud backup and sync (optional, off by default)
+   Firebase Auth + Cloud Firestore on the free Spark plan.
+   The Firebase library is only downloaded when the user turns this on.
+   Firestore layout (only the signed-in user can read or write their own):
+     users/{uid}                 profile, custom, limits, settings  ({data, updated} each)
+     users/{uid}/visits/{id}     one check date (no photo); deleted:true when removed
+     users/{uid}/photos/{id}     lab report photo (JPEG as text), only if photos are switched on
+   Conflicts: the most recently saved version wins, record by record.
+   --------------------------------------------------------- */
+const META_SYNC_KEYS = ['profile', 'custom', 'limits', 'settings'];
+const PHOTO_MAX_CHARS = 900000; // a Firestore document holds at most 1 MiB
+let sync = null;
+function blankSync() {
+  return { k: 'sync', enabled: false, uid: null, email: null, photos: false, consentAt: 0, lastPulled: 0, lastSyncAt: 0, dirty: { v: {}, m: {}, t: {} }, tomb: {} };
+}
+let fb = null;                // { auth, fs }
+const SERVER_TIME = () => firebase.firestore.FieldValue.serverTimestamp();
+let syncBusy = false, syncTimer = null, syncStatus = '';
+
+const cloudConfigured = () => !!(window.HT_FIREBASE_CONFIG && window.HT_FIREBASE_CONFIG.apiKey);
+
+async function saveSync() { await store.put('meta', sync); }
+function setSyncStatus(t) {
+  syncStatus = t;
+  const el = document.getElementById('syncStatus');
+  if (el) el.textContent = t;
+}
+function syncSummary() {
+  if (!sync.enabled) return 'Off';
+  if (syncStatus && syncStatus !== 'Synced') return syncStatus;
+  return sync.lastSyncAt ? 'On · last synced ' + fmtDateTime(sync.lastSyncAt) : 'On · not synced yet';
+}
+function fmtDateTime(ms) {
+  const d = new Date(ms), p = n => String(n).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// Record that something changed locally and needs uploading
+function markDirty(kind, id) {
+  if (!sync) return;
+  sync.dirty[kind][id] = 1;
+  saveSync();
+  if (sync.enabled) scheduleSync();
+}
+function markAllDirty() {
+  state.visits.forEach(v => { sync.dirty.v[v.id] = 1; });
+  Object.keys(sync.tomb).forEach(id => { sync.dirty.t[id] = 1; });
+  META_SYNC_KEYS.forEach(k => { if (localMeta(k)) sync.dirty.m[k] = 1; });
+}
+function scheduleSync(ms) {
+  if (!sync || !sync.enabled) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => syncNow(), ms == null ? 3000 : ms);
+}
+
+// Local meta records and their "updated" stamps
+function localMeta(key) {
+  if (key === 'profile') return state.profile ? { data: stripK(state.profile), updated: state.profile.updated || 1 } : null;
+  if (key === 'custom') return customTests.length || metaStamp.custom ? { data: customTests, updated: metaStamp.custom || 1 } : null;
+  if (key === 'limits') return Object.keys(limitOverrides).length || metaStamp.limits ? { data: limitOverrides, updated: metaStamp.limits || 1 } : null;
+  if (key === 'settings') return { data: stripK(settings), updated: settings.updated || 1 };
+  return null;
+}
+function stripK(o) { const c = Object.assign({}, o); delete c.k; return c; }
+let metaStamp = { custom: 0, limits: 0 };
+async function applyMeta(key, data, updated) {
+  if (key === 'profile') { state.profile = Object.assign({}, data, { k: 'profile', updated }); await store.put('meta', state.profile); }
+  if (key === 'custom') { customTests = Array.isArray(data) ? data : []; metaStamp.custom = updated; await store.put('meta', { k: 'custom', list: customTests, updated }); registerCustom(); }
+  if (key === 'limits') { limitOverrides = data || {}; metaStamp.limits = updated; await store.put('meta', { k: 'limits', o: limitOverrides, updated }); }
+  if (key === 'settings') { settings = Object.assign({ dentalMonths: 12 }, data, { k: 'settings', updated }); await store.put('meta', settings); }
+}
+
+// Firebase library, loaded on demand from the app's own folder
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src));
+    document.head.appendChild(s);
+  });
+}
+async function ensureFirebase() {
+  if (fb) return fb;
+  if (!cloudConfigured()) throw new Error('not-configured');
+  if (!window.firebase || !firebase.firestore) {
+    if (!window.firebase) await loadScript('firebase/firebase-app-compat.js');
+    if (!firebase.auth) await loadScript('firebase/firebase-auth-compat.js');
+    if (!firebase.firestore) await loadScript('firebase/firebase-firestore-compat.js');
+  }
+  if (!firebase.apps.length) firebase.initializeApp(window.HT_FIREBASE_CONFIG);
+  fb = { auth: firebase.auth(), fs: firebase.firestore() };
+  return fb;
+}
+function waitForUser(auth) {
+  return new Promise(res => { const un = auth.onAuthStateChanged(u => { un(); res(u); }); });
+}
+function authMessage(e) {
+  const c = (e && e.code) || '';
+  const M = {
+    'auth/invalid-credential': 'Email or password is wrong.', 'auth/wrong-password': 'Email or password is wrong.',
+    'auth/user-not-found': 'No account with that email. Tap "Create account" instead.',
+    'auth/invalid-email': 'That email address does not look right.',
+    'auth/email-already-in-use': 'An account with that email already exists. Tap "Sign in".',
+    'auth/weak-password': 'Choose a password of at least 6 characters.',
+    'auth/network-request-failed': 'No internet connection. Try again when you are online.',
+    'auth/popup-closed-by-user': 'Sign-in was cancelled.', 'auth/cancelled-popup-request': 'Sign-in was cancelled.',
+    'auth/popup-blocked': 'The sign-in window was blocked. Use email and password instead.',
+    'auth/operation-not-supported-in-this-environment': 'Google sign-in is not available here. Use email and password instead.',
+    'auth/unauthorized-domain': 'This web address is not yet allowed in Firebase (Authentication > Settings > Authorized domains).',
+    'auth/operation-not-allowed': 'This sign-in method is not switched on in Firebase yet.',
+    'auth/too-many-requests': 'Too many attempts. Please wait a few minutes and try again.'
+  };
+  if (e && e.message === 'not-configured') return 'Cloud backup is not set up in this copy of the app.';
+  return M[c] || ('Something went wrong' + (c ? ' (' + c + ')' : '') + '. Please try again.');
+}
+
+// Make a photo small enough for one Firestore document
+function shrinkPhoto(dataURL, maxSide, quality) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      resolve(c.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataURL;
+  });
+}
+async function photoForCloud(p) {
+  if (!p) return null;
+  if (p.length <= PHOTO_MAX_CHARS) return p;
+  for (const [side, q] of [[1200, 0.6], [1000, 0.55], [800, 0.5], [640, 0.45]]) {
+    const s = await shrinkPhoto(p, side, q);
+    if (s && s.length <= PHOTO_MAX_CHARS) return s;
+  }
+  return null;
+}
+
+function visitToRemote(v, photosOn) {
+  return JSON.parse(JSON.stringify({
+    date: v.date, v: v.v || {}, ranges: v.ranges || {}, note: v.note || '',
+    bp: (v.bp || []).map(r => ({ s: r[0], d: r[1] })), // Firestore cannot store lists inside lists
+    created: v.created || 0, updated: v.updated || 1,
+    photoAt: v.photo ? (v.photoAt || 1) : null, hasPhoto: !!(photosOn && v.photo), deleted: false
+  }));
+}
+function visitFromRemote(id, r, local) {
+  const keepPhoto = local && local.photo && (local.photoAt || 1) === r.photoAt;
+  return {
+    id, date: r.date, v: r.v || {}, ranges: r.ranges || {}, note: r.note || '',
+    bp: (r.bp || []).map(o => [o.s, o.d]), created: r.created || 0, updated: r.updated || 1,
+    photoAt: r.photoAt || null, photo: keepPhoto ? local.photo : null
+  };
+}
+
+async function syncNow(manual) {
+  if (!sync || !sync.enabled || syncBusy) return;
+  if (!navigator.onLine) { setSyncStatus('Waiting for internet'); return; }
+  syncBusy = true; setSyncStatus('Syncing…');
+  let changed = false;
+  try {
+    const { auth, fs } = await ensureFirebase();
+    const user = await waitForUser(auth);
+    if (!user || user.uid !== sync.uid) { setSyncStatus('Signed out. Open Cloud backup and sign in again.'); return; }
+    const uref = fs.collection('users').doc(user.uid);
+
+    // 1. Download check dates changed on other phones since the last sync
+    // Uses the server's clock (serverAt), so phones with wrong clocks still sync. Small overlap is harmless.
+    const since = firebase.firestore.Timestamp.fromMillis(Math.max(0, (sync.lastPulled || 0) - 5000));
+    const snap = await uref.collection('visits').where('serverAt', '>', since).orderBy('serverAt').get();
+    let maxPulled = sync.lastPulled || 0;
+    for (const doc of snap.docs) {
+      const id = doc.id, r = doc.data();
+      const sa = r.serverAt && r.serverAt.toMillis ? r.serverAt.toMillis() : 0;
+      if (sa > maxPulled) maxPulled = sa;
+      const local = state.visits.find(v => v.id === id);
+      const tomb = sync.tomb[id] || 0;
+      if (r.deleted) {
+        if (local && (local.updated || 0) <= r.updated) {
+          await store.del('visits', id);
+          state.visits = state.visits.filter(v => v.id !== id);
+          delete sync.dirty.v[id]; changed = true;
+        }
+        if (tomb < r.updated) sync.tomb[id] = r.updated;
+        continue;
+      }
+      if (tomb >= r.updated) continue;                       // deleted here more recently
+      if (local && (local.updated || 0) >= r.updated) continue; // this phone has the newer copy
+      const v = visitFromRemote(id, r, local);
+      if (r.hasPhoto && !v.photo) {
+        try { const ps = await uref.collection('photos').doc(id).get(); if (ps.exists) v.photo = ps.data().data || null; } catch (e) { /* photo stays empty */ }
+      }
+      if (!v.photo && local && local.photo && r.photoAt && !r.hasPhoto) v.photo = local.photo; // photo not uploaded from the other phone
+      await store.put('visits', v);
+      const i = state.visits.findIndex(x => x.id === id);
+      if (i >= 0) state.visits[i] = v; else state.visits.push(v);
+      delete sync.dirty.v[id]; delete sync.tomb[id];
+      changed = true;
+    }
+
+    sync.lastPulled = maxPulled;
+
+    // 2. Profile, my tests, limits and settings
+    const us = await uref.get();
+    const ud = us.exists ? (us.data() || {}) : {};
+    for (const key of META_SYNC_KEYS) {
+      const r = ud[key];
+      if (!r || r.updated == null) continue;
+      const l = localMeta(key);
+      if (!l || r.updated > l.updated) { await applyMeta(key, r.data, r.updated); delete sync.dirty.m[key]; changed = true; }
+    }
+
+    // 3. Upload what changed on this phone
+    let batch = fs.batch(), ops = 0, bytes = 0;
+    const flush = async () => { if (ops) { await batch.commit(); batch = fs.batch(); ops = 0; bytes = 0; } };
+    const add = async (fn, size) => { if (ops >= 400 || bytes + size > 8000000) await flush(); fn(batch); ops++; bytes += size; };
+
+    for (const id of Object.keys(sync.dirty.t)) {
+      const at = sync.tomb[id] || Date.now();
+      await add(b => b.set(uref.collection('visits').doc(id), { deleted: true, updated: at, serverAt: SERVER_TIME() }), 100);
+      await add(b => b.delete(uref.collection('photos').doc(id)), 50);
+    }
+    const pushedV = Object.keys(sync.dirty.v);
+    for (const id of pushedV) {
+      const v = state.visits.find(x => x.id === id);
+      if (!v) continue;
+      let cloudPhoto = null;
+      if (sync.photos && v.photo) cloudPhoto = await photoForCloud(v.photo);
+      const doc = visitToRemote(v, !!cloudPhoto);
+      doc.serverAt = SERVER_TIME();
+      await add(b => b.set(uref.collection('visits').doc(id), doc), 4000);
+      if (cloudPhoto) await add(b => b.set(uref.collection('photos').doc(id), { data: cloudPhoto, updated: v.updated || 1 }), cloudPhoto.length);
+      else await add(b => b.delete(uref.collection('photos').doc(id)), 50);
+    }
+    const metaOut = {};
+    Object.keys(sync.dirty.m).forEach(k => { const l = localMeta(k); if (l) metaOut[k] = JSON.parse(JSON.stringify(l)); });
+    if (Object.keys(metaOut).length) await add(b => b.set(uref, metaOut, { merge: true }), 20000);
+    await flush();
+
+    sync.dirty = { v: {}, m: {}, t: {} };
+    sync.lastSyncAt = Date.now();
+    await saveSync();
+    setSyncStatus('Synced');
+    if (manual) toast('Sync complete');
+  } catch (e) {
+    console.warn('sync', e);
+    const offline = (e && (e.code === 'unavailable' || e.code === 'auth/network-request-failed')) || !navigator.onLine;
+    setSyncStatus(offline ? 'Waiting for internet' : 'Sync failed: ' + (e.code || e.message || 'error') + '. Will try again.');
+    if (manual) toast(offline ? 'No internet connection. Will sync when you are online.' : 'Sync failed. Please try again later.', 3500);
+    await saveSync();
+  } finally {
+    syncBusy = false;
+    if (changed) {
+      updateBadge();
+      const page = (location.hash || '#home').slice(1).split('/')[0];
+      if (['home', 'history', 'reminders', 'param', 'visit', ''].includes(page)) route();
+    }
+  }
+}
+
+async function enableSync(user) {
+  sync.enabled = true; sync.uid = user.uid; sync.email = user.email || '';
+  sync.lastPulled = 0; sync.consentAt = sync.consentAt || Date.now();
+  markAllDirty();
+  await saveSync();
+  await syncNow(true);
+}
+async function turnOffSync() {
+  try { if (fb) await fb.auth.signOut(); } catch (e) {}
+  const tomb = sync.tomb, photos = sync.photos;
+  sync = blankSync(); sync.tomb = tomb; sync.photos = photos;
+  await saveSync();
+  setSyncStatus('');
+}
+async function deleteCloudCopy() {
+  const { auth, fs } = await ensureFirebase();
+  const user = await waitForUser(auth);
+  if (!user) throw new Error('signed-out');
+  const uref = fs.collection('users').doc(user.uid);
+  for (const sub of ['visits', 'photos']) {
+    const snap = await uref.collection(sub).get();
+    let batch = fs.batch(), n = 0;
+    for (const d of snap.docs) { batch.delete(d.ref || uref.collection(sub).doc(d.id)); if (++n >= 400) { await batch.commit(); batch = fs.batch(); n = 0; } }
+    if (n) await batch.commit();
+  }
+  await uref.delete();
+}
+
+/* Cloud backup screen */
+function renderCloud() {
+  setTitle('Cloud backup');
+  if (!cloudConfigured()) {
+    view().innerHTML = `<div class="card"><h2>Cloud backup</h2><p class="muted">Cloud backup is not set up in this copy of the app yet. Your results are safe on this phone; use Save backup in Settings to keep a copy.</p></div>`;
+    return;
+  }
+  if (sync.enabled) {
+    view().innerHTML = `<div class="card"><h2><span class="grow">Cloud backup is on</span>${chip('g', 'On')}</h2>
+        <div class="row static"><div class="lbl">Signed in as<small>${esc(sync.email || 'your account')}</small></div></div>
+        <div class="row static"><div class="lbl">Status<small id="syncStatus">${esc(syncSummary())}</small></div></div>
+        <button class="btn block" id="syncBtn" style="margin-top:8px">&#8635; Sync now</button>
+        <p class="muted small" style="margin-bottom:0">Health Track syncs by itself when you open the app, after you save results and when the internet comes back. To use the same records on another phone, install Health Track there and sign in with the same account.</p>
+      </div>
+      <div class="card"><h2>Lab report photos</h2>
+        <div class="checks"><label><input type="checkbox" id="photoSync" ${sync.photos ? 'checked' : ''}> Also back up lab report photos</label></div>
+        <p class="muted small" style="margin:0">Photos are shrunk before upload. Leave this off to keep cloud space small; photos then stay on this phone only.</p>
+      </div>
+      <div class="card"><h2>Stop or delete</h2>
+        <button class="btn light block" id="offBtn">Turn off and sign out</button>
+        <p class="muted small">Keeps everything on this phone. Your cloud copy stays until you delete it.</p>
+        <button class="btn danger block" id="delCloud">Delete my cloud copy</button>
+        <p class="muted small" style="margin-bottom:0">Removes your results from the cloud and turns cloud backup off. Results on this phone are kept.</p>
+      </div>${disclaimerHTML()}`;
+    $('#syncBtn').onclick = () => syncNow(true);
+    $('#photoSync').onchange = async e => {
+      sync.photos = e.target.checked;
+      state.visits.forEach(v => { if (v.photo) sync.dirty.v[v.id] = 1; });
+      await saveSync(); syncNow();
+      toast(sync.photos ? 'Photos will be backed up' : 'Photos will stay on this phone only');
+    };
+    $('#offBtn').onclick = async () => {
+      const ok = await confirmBox('Turn off cloud backup?', 'This phone stops syncing and signs out. Your results stay on this phone and your cloud copy is kept.', 'Turn off');
+      if (!ok) return;
+      await turnOffSync(); toast('Cloud backup turned off'); renderCloud();
+    };
+    $('#delCloud').onclick = async () => {
+      const ok = await confirmBox('Delete your cloud copy?', 'All Health Track records in your cloud account will be deleted for good, including from any other phone that syncs. Results on this phone are kept.', 'Delete cloud copy', true);
+      if (!ok) return;
+      if (!navigator.onLine) { toast('You need internet to delete the cloud copy'); return; }
+      try { toast('Deleting…', 8000); await deleteCloudCopy(); await turnOffSync(); toast('Cloud copy deleted'); renderCloud(); }
+      catch (e) { toast('Could not delete the cloud copy: ' + authMessage(e), 4000); }
+    };
+    return;
+  }
+
+  view().innerHTML = `<div class="card"><h2>Back up and sync your results</h2>
+      <p>Cloud backup keeps a copy of your results in your own private online account, so you can restore them if you lose or change your phone, and use the same records on more than one phone.</p>
+      <ul class="small">
+        <li>What is stored: your profile, results, notes, your own tests, limits and settings. Lab report photos only if you choose.</li>
+        <li>Where: Google Firebase servers, which may be outside Nigeria.</li>
+        <li>Who can see it: only you, through the app. The database is run by Ndu Apps on Google Firebase and is not shared with anyone.</li>
+        <li>Cost: free.</li>
+        <li>You can turn it off or delete your cloud copy at any time.</li>
+      </ul>
+      <div class="checks"><label><input type="checkbox" id="consent"> I understand and agree to keep a copy of my health results in the cloud.</label></div>
+    </div>
+    <div class="card" id="signin" style="opacity:.5;pointer-events:none">
+      <h2>Sign in</h2>
+      <button class="btn block ghost" id="gBtn">Continue with Google</button>
+      <p class="muted small" style="text-align:center;margin:10px 0">or use email and password</p>
+      <div class="field"><label for="em">Email</label><input type="email" id="em" autocomplete="email" placeholder="you@example.com"></div>
+      <div class="field"><label for="pw">Password</label><input type="password" id="pw" autocomplete="current-password" placeholder="At least 6 characters"></div>
+      <div class="btn-row"><button class="btn" id="siBtn">Sign in</button><button class="btn ghost" id="caBtn">Create account</button></div>
+      <button class="range-toggle" id="fpBtn" style="margin-top:8px">Forgot password?</button>
+      <div class="err" id="authErr" hidden></div>
+    </div>${disclaimerHTML()}`;
+  const box = $('#signin');
+  $('#consent').onchange = e => { box.style.opacity = e.target.checked ? 1 : .5; box.style.pointerEvents = e.target.checked ? 'auto' : 'none'; };
+  const showErr = t => { const el = $('#authErr'); el.textContent = t; el.hidden = !t; };
+  const done = async cred => {
+    sync.consentAt = Date.now();
+    toast('Signed in. Syncing your results…', 3000);
+    await enableSync(cred.user);
+    renderCloud();
+  };
+  const busy = async (fn) => {
+    showErr('');
+    if (!navigator.onLine) { showErr('No internet connection. Connect and try again.'); return; }
+    box.style.pointerEvents = 'none';
+    try { await fn(); } catch (e) { showErr(authMessage(e)); }
+    finally { if (document.getElementById('signin')) box.style.pointerEvents = 'auto'; }
+  };
+  $('#gBtn').onclick = () => busy(async () => {
+    const { auth } = await ensureFirebase();
+    const cred = await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());
+    await done(cred);
+  });
+  const emailPw = () => {
+    const e = $('#em').value.trim(), p = $('#pw').value;
+    if (!e || !p) throw { code: !e ? 'auth/invalid-email' : 'auth/weak-password' };
+    return [e, p];
+  };
+  $('#siBtn').onclick = () => busy(async () => { const [e, p] = emailPw(); const { auth } = await ensureFirebase(); await done(await auth.signInWithEmailAndPassword(e, p)); });
+  $('#caBtn').onclick = () => busy(async () => { const [e, p] = emailPw(); const { auth } = await ensureFirebase(); await done(await auth.createUserWithEmailAndPassword(e, p)); });
+  $('#fpBtn').onclick = () => busy(async () => {
+    const e = $('#em').value.trim();
+    if (!e) { showErr('Type your email above first.'); return; }
+    const { auth } = await ensureFirebase();
+    await auth.sendPasswordResetEmail(e);
+    toast('Password reset email sent. Check your inbox.', 4000);
+  });
+}
+
+/* ---------------------------------------------------------
    18. Start-up, service worker, updates
    --------------------------------------------------------- */
 async function loadAll() {
@@ -1676,6 +2092,11 @@ async function loadAll() {
   const s = await store.get('meta', 'settings');
   settings = Object.assign({ k: 'settings', dentalMonths: 12 }, s || {});
   pinRec = (await store.get('meta', 'pin')) || null;
+  metaStamp = { custom: (c && c.updated) || 0, limits: (l && l.updated) || 0 };
+  const sy = await store.get('meta', 'sync');
+  sync = Object.assign(blankSync(), sy || {});
+  sync.dirty = Object.assign({ v: {}, m: {}, t: {} }, sync.dirty || {});
+  sync.tomb = sync.tomb || {};
   registerCustom();
 }
 
@@ -1722,6 +2143,13 @@ async function init() {
   if (!state.profile && !welcomed && !state.visits.length && !location.hash) location.hash = 'welcome';
   route();
   registerSW();
+  // Cloud sync triggers (only when the user has turned it on)
+  if (sync.enabled) scheduleSync(1500);
+  window.addEventListener('online', () => scheduleSync(500));
+  setInterval(() => scheduleSync(0), 10 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && sync.enabled && Date.now() - (sync.lastSyncAt || 0) > 120000) scheduleSync(800);
+  });
 }
 
 document.addEventListener('DOMContentLoaded', init);
